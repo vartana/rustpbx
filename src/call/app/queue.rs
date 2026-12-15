@@ -218,6 +218,7 @@ impl QueueConfig {
     pub fn to_plan(&self) -> QueuePlan {
         QueuePlan {
             accept_immediately: self.accept_immediately,
+            pre_answer_audio: false,
             passthrough_ringback: false,
             hold: self.hold.clone(),
             fallback: self.fallback.clone(),
@@ -1491,6 +1492,18 @@ impl QueueApp {
             })),
         );
 
+        // A voicemail handoff needs an established caller leg. Answer here,
+        // after the ring attempt ended, so the transfer can start the recorder.
+        if self.plan.pre_answer_audio
+            && !self.answered
+            && matches!(self.plan.fallback, Some(QueueFallbackAction::Failure(
+                FailureAction::Transfer(crate::call::TransferEndpoint::Voicemail(_))
+            )))
+        {
+            ctrl.answer().await?;
+            self.answered = true;
+        }
+
         let action_label = match &action {
             AppAction::Transfer(t) => format!("transfer:{}", t),
             AppAction::Hangup { .. } => "hangup".to_string(),
@@ -1576,7 +1589,11 @@ impl QueueApp {
             && let Some(ref audio_file) = hold.audio_file
         {
             debug!(file = %audio_file, "Queue: starting hold music");
-            self.hold_playback = Some(ctrl.play_audio(audio_file, true).await?);
+            self.hold_playback = Some(if self.plan.pre_answer_audio && !self.answered {
+                ctrl.play_audio_early_media(audio_file, hold.loop_playback).await?
+            } else {
+                ctrl.play_audio(audio_file, true).await?
+            });
         }
         Ok(())
     }
@@ -1591,10 +1608,12 @@ impl QueueApp {
             attempt: self.dial_attempts,
         };
         // Keep ringback active until the answer or timeout path replaces it.
-        self.hold_playback = Some(
+        self.hold_playback = Some(if self.plan.pre_answer_audio && !self.answered {
+            ctrl.play_audio_early_media(crate::call::DEFAULT_QUEUE_HOLD_AUDIO, true).await?
+        } else {
             ctrl.play_audio_with_options(crate::call::DEFAULT_QUEUE_HOLD_AUDIO, None, true, true)
-                .await?,
-        );
+                .await?
+        });
         Ok(())
     }
 

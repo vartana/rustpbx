@@ -1,0 +1,126 @@
+{% extends "console/layout.html" %}
+{% block title %}Pilot Voicemail · {{ site_name | default('RustPBX') }}{% endblock %}
+{% block content %}
+<div class="p-6">
+    <div class="mx-auto max-w-6xl space-y-6">
+        <header class="space-y-1">
+            <h1 class="text-2xl font-semibold text-slate-900">Pilot Voicemail</h1>
+            <p id="info" class="text-sm text-slate-500"></p>
+        </header>
+        <p id="feedback" class="text-sm text-slate-600" role="status" aria-live="polite">Loading inboxes…</p>
+        <section id="mailboxes" class="space-y-4" data-api="{{ voicemail_api }}" aria-label="Voicemail inboxes"></section>
+    </div>
+</div>
+<template id="mailbox-card">
+    <article class="space-y-4 rounded-xl bg-white p-4 shadow-sm ring-1 ring-black/5">
+        <h2 class="text-base font-semibold text-slate-900"></h2>
+        <form>
+            <fieldset class="flex flex-wrap items-end gap-4">
+                <label class="flex items-center gap-2 py-2 text-sm font-medium text-slate-700">
+                    <input name="enabled" type="checkbox" class="h-4 w-4 rounded border-slate-300 text-sky-600 focus:ring-sky-500">
+                    Voicemail enabled
+                </label>
+                <label class="flex items-center gap-2 text-sm font-medium text-slate-700">
+                    Rings before voicemail
+                    <input name="rings" type="number" min="1" max="10" required
+                        class="w-20 rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-sky-400 focus:outline-none">
+                </label>
+                <button type="submit" class="rounded-lg bg-sky-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-sky-500">Save</button>
+            </fieldset>
+        </form>
+        <p data-empty class="text-sm text-slate-500">No messages.</p>
+        <ul class="divide-y divide-slate-200 text-sm text-slate-700"></ul>
+    </article>
+</template>
+{% endblock %}
+{% block scripts %}
+<script>
+  const api = document.querySelector('#mailboxes').dataset.api;
+  const feedback = document.querySelector('#feedback');
+  const mailboxes = document.querySelector('#mailboxes');
+  const csrf = () => document.cookie.split('; ').find(entry => entry.startsWith('csrf_token='))?.split('=').slice(1).join('=');
+  async function request(path, options = {}) {
+    const response = await fetch(api + path, {
+      credentials: 'same-origin', cache: 'no-store', ...options,
+      headers: { 'X-CSRF-Token': csrf() || '', ...(options.headers || {}) },
+    });
+    if (!response.ok) throw new Error('Request failed (' + response.status + ').');
+    return response;
+  }
+  function element(name, text) {
+    const node = document.createElement(name);
+    if (text) node.textContent = text;
+    return node;
+  }
+  function card(mailbox) {
+    const root = document.querySelector('#mailbox-card').content.firstElementChild.cloneNode(true);
+    root.querySelector('h2').textContent = mailbox.title;
+    const form = root.querySelector('form');
+    const fields = form.querySelector('fieldset');
+    const enabled = form.elements.enabled;
+    const rings = form.elements.rings;
+    enabled.checked = mailbox.settings.enabled;
+    rings.value = mailbox.settings.rings;
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      fields.disabled = true;
+      try {
+        await request('/' + mailbox.key + '/settings', {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: enabled.checked, rings: Number(rings.value) }),
+        });
+        feedback.textContent = mailbox.title + ' settings saved.';
+      } catch (error) {
+        feedback.textContent = error.message;
+      } finally {
+        fields.disabled = false;
+      }
+    });
+    const empty = root.querySelector('[data-empty]');
+    const list = root.querySelector('ul');
+    if (mailbox.messages.length) {
+      empty.hidden = true;
+      for (const message of mailbox.messages) {
+        const playback = element('audio');
+        const path = '/' + mailbox.key + '/messages/' + message.id;
+        playback.src = api + path;
+        playback.controls = true;
+        playback.preload = 'none';
+        const received = new Date(message.received_at * 1000).toLocaleString();
+        playback.setAttribute('aria-label', mailbox.title + ' message received ' + received);
+        const remove = element('button', 'Delete');
+        remove.type = 'button';
+        remove.className = 'rounded-lg px-3 py-2 text-sm font-semibold text-rose-600 hover:bg-rose-50';
+        const item = element('li');
+        item.className = 'flex flex-wrap items-center justify-between gap-3 py-3';
+        remove.addEventListener('click', async () => {
+          if (!confirm('Delete this voicemail?')) return;
+          remove.disabled = true;
+          try {
+            await request(path, { method: 'DELETE' });
+            item.remove();
+            if (!list.children.length) empty.hidden = false;
+            feedback.textContent = 'Message deleted.';
+          } catch (error) {
+            feedback.textContent = error.message;
+            remove.disabled = false;
+          }
+        });
+        item.append(element('time', received), playback, remove);
+        list.append(item);
+      }
+    }
+    return root;
+  }
+  (async () => {
+    try {
+      const data = await (await request('')).json();
+      document.querySelector('#info').textContent =
+        'Call group ' + data.group_extension + '. Each ring is about ' + data.seconds_per_ring +
+        ' seconds. Unavailable lines go to voicemail immediately when enabled.';
+      mailboxes.replaceChildren(...data.mailboxes.map(card));
+      feedback.textContent = '';
+    } catch (error) { feedback.textContent = error.message; }
+  })();
+</script>
+{% endblock %}

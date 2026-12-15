@@ -813,6 +813,8 @@ impl Default for BusyWaitPlan {
 #[derive(Debug, Clone)]
 pub struct QueuePlan {
     pub accept_immediately: bool,
+    /// Play waiting audio as SIP early media, leaving the caller unanswered.
+    pub pre_answer_audio: bool,
     pub passthrough_ringback: bool,
     pub hold: Option<QueueHoldConfig>,
     pub fallback: Option<QueueFallbackAction>,
@@ -835,6 +837,7 @@ impl Default for QueuePlan {
     fn default() -> Self {
         Self {
             accept_immediately: false,
+            pre_answer_audio: false,
             passthrough_ringback: false,
             // No wait audio of its own: `apply_queue_hold_music_default`
             // fills it from `[proxy] queue_hold_music` / `hold_music`, and
