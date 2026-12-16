@@ -50,9 +50,9 @@ docker buildx build --platform linux/amd64 --load \
 ```
 
 Push the image to a registry the CapRover host can access and deploy it using
-its registry-qualified name. For a source archive deployment, set the Captain
-Definition path to `./crates/pilot-voicemail/deploy/captain-definition` and
-use the repository root as the build context.
+its registry-qualified name. For a Git or source archive
+deployment, keep the Captain Definition path at `./captain-definition`.
+The definition at the repository root builds the Pilot Voicemail image.
 
 Mount persistent volumes at `/data` and `/cipher-key`. Provide the existing
 RustPBX config at `/data/config.toml`. The image adds the voicemail settings
