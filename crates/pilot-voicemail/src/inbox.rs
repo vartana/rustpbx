@@ -43,6 +43,12 @@ pub fn api(addon: VoicemailAddon) -> Router<Arc<ConsoleState>> {
                 .delete(reset_greeting)
                 .layer(DefaultBodyLimit::max(greeting::MAX_BYTES)),
         )
+        .route(
+            "/pilot-voicemail/default/greeting",
+            get(default_greeting)
+                .put(set_default_greeting)
+                .layer(DefaultBodyLimit::max(greeting::MAX_BYTES)),
+        )
         .layer(axum::middleware::from_fn(csrf_guard))
         .layer(Extension(addon))
 }
@@ -163,6 +169,31 @@ async fn preview_greeting(
         }
     }
     wav_response(runtime.greeting.clone().into()).await
+}
+
+async fn default_greeting(
+    auth: AuthRequired,
+    Extension(addon): Extension<VoicemailAddon>,
+) -> Result<Response, StatusCode> {
+    require_admin(&auth)?;
+    let runtime = addon.current().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    wav_response(runtime.greeting.clone().into()).await
+}
+
+async fn set_default_greeting(
+    auth: AuthRequired,
+    Extension(addon): Extension<VoicemailAddon>,
+    bytes: Bytes,
+) -> Result<StatusCode, StatusCode> {
+    require_admin(&auth)?;
+    let runtime = addon.current().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let audio = greeting::with_beep(&bytes).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+    runtime
+        .store
+        .save_default_greeting(&audio)
+        .await
+        .map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn set_greeting(

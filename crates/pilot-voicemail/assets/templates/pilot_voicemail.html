@@ -22,6 +22,7 @@
       <div class="mail-head"><h2 id="mailbox-title">Mailboxes</h2>
       <label class="search"><span class="sr">Search mailboxes</span><svg aria-hidden="true"><use href="#vm-i-search"/></svg><input id="mail-search" type="search" placeholder="Search name or extension"></label></div>
       <div id="mail-list" class="mail-list"><p class="no-match">Loading mailboxes…</p></div>
+      <div class="mail-footer"><button class="button quiet" id="open-default" type="button" disabled><svg aria-hidden="true"><use href="#vm-i-voicemail"/></svg>Default greeting</button></div>
     </aside>
     <section class="inbox" aria-labelledby="inbox-title" hidden>
       <button class="button quiet mobile-back" type="button" id="mailback"><svg aria-hidden="true"><use href="#vm-i-back"/></svg>Mailboxes</button>
@@ -41,12 +42,14 @@
   <form class="drawer" id="settings-form">
     <header class="drawer-head"><div><h2 id="settings-title">Mailbox settings</h2><p id="settings-sub"></p></div><button class="button" type="button" id="close-settings" aria-label="Close settings"><svg aria-hidden="true"><use href="#vm-i-close"/></svg></button></header>
     <div class="drawer-body">
+      <section id="call-handling">
       <h3>Call handling</h3>
       <div class="setting-box">
         <label class="setting-row" for="enabled"><div><strong>Voicemail enabled</strong><small>Send unanswered calls to this mailbox.</small></div><input id="enabled" class="switch" type="checkbox" role="switch"></label>
         <label class="setting-row" for="rings"><div><strong>Rings before voicemail</strong><small id="ring-hint">About six seconds per ring.</small></div><input class="rings" id="rings" type="number" min="1" max="10" required></label>
       </div>
       <p class="helper" id="offline-hint" style="margin-top:9px">If the extension is unavailable, voicemail answers immediately.</p>
+      </section>
       <section class="greeting" aria-labelledby="greeting-title">
         <h3 id="greeting-title">Greeting</h3>
         <div class="greeting-card">
@@ -56,6 +59,7 @@
           <button class="button quiet" type="button" id="reset-greeting">Use default greeting</button>
         </div>
       </section>
+      <label class="setting-row apply-default" id="apply-default-row" hidden><div><strong>Use for all mailboxes</strong><small>Replace custom greetings with the default greeting.</small></div><input id="apply-default" class="switch" type="checkbox" role="switch"></label>
     </div>
     <p class="drawer-error" id="settings-error" role="alert" hidden></p>
     <footer class="drawer-footer"><button class="button" type="button" id="cancel">Cancel</button><button class="button primary" type="submit">Save changes</button></footer>

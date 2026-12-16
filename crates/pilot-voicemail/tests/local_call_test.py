@@ -482,6 +482,21 @@ def exercise(lab):
     lab.http(f"/api/pilot-voicemail/9901/messages/{own}", "DELETE", expected=204)
     assert not (lab.root / "mail" / "9901" / f"{own}.json").exists()
     assert all(message["id"] != own for message in lab.inbox()["9901"]["messages"])
+    default_path = "/api/pilot-voicemail/default/greeting"
+    assert lab.http(default_path, expected=401, anonymous=True)
+    lab.http(default_path, "PUT", greeting_fixture(490), 403, csrf=False)
+    lab.http(default_path, "PUT", b"invalid WAV", 422)
+    custom_two = lab.http(greetings["9902"])
+    lab.http(default_path, "PUT", greeting_fixture(490), 204)
+    replacement = lab.http(default_path)
+    assert replacement != default_greeting
+    assert lab.http(greetings["9901"]) == replacement
+    assert lab.http(greetings["9902"]) == custom_two
+    lab.close()
+    lab.start()
+    assert lab.http(default_path) == replacement
+    external = Phone(lab, "4155550199", None, local_port=lab.carrier_port)
+    lab.deposit(external, "14155550197", "9901", max_delay=3, greeting_tone=490)
     print("Settings and recordings survived restart. Auth, CSRF, playback and deletion verified.", flush=True)
 
 

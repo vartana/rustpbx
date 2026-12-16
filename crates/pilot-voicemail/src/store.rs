@@ -210,6 +210,10 @@ impl Store {
         write_private(&self.greeting(mailbox), bytes).await
     }
 
+    pub async fn save_default_greeting(&self, bytes: &[u8]) -> Result<()> {
+        write_private(&self.root.join("default-greeting.wav"), bytes).await
+    }
+
     pub async fn reset_greeting(&self, mailbox: Mailbox) -> Result<()> {
         match fs::remove_file(self.greeting(mailbox)).await {
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),

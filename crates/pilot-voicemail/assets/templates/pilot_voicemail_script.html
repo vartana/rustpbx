@@ -31,6 +31,7 @@
   let currentKey;
   let activePlayer;
   let pendingGreeting;
+  let defaultMode = false;
   let previewUrl;
   let saving = false;
   let refreshing = false;
@@ -254,6 +255,7 @@
       currentKey ||= data.mailboxes.find(box => box.key !== 'group')?.key || data.mailboxes[0].key;
       root.querySelector('.inbox').hidden = false;
       get('open-settings').disabled = false;
+      get('open-default').disabled = false;
       renderMailboxes();
       renderHeader();
       if (!previous || JSON.stringify(previous.messages) !== JSON.stringify(current().messages)) {
@@ -294,13 +296,14 @@
     disposePreview();
     const box = current();
     const staged = pendingGreeting instanceof File;
-    const custom = staged || (box.custom_greeting && pendingGreeting !== 'reset');
+    const custom = !defaultMode && (staged || (box.custom_greeting && pendingGreeting !== 'reset'));
     get('greet-kind').textContent = custom ? 'Custom greeting' : 'Default greeting';
     get('greet-detail').textContent = staged ? pendingGreeting.name
-      : custom ? 'Saved for this mailbox' : 'RustPBX standard greeting';
+      : custom ? 'Saved for this mailbox' : 'Used by mailboxes without a custom greeting';
     get('reset-greeting').disabled = !custom || saving;
     if (staged) previewUrl = URL.createObjectURL(pendingGreeting);
-    greeting.src = previewUrl || api + mailboxPath(box) + '/greeting' +
+    const path = defaultMode ? '/default' : mailboxPath(box);
+    greeting.src = previewUrl || api + path + '/greeting' +
       (pendingGreeting === 'reset' ? '?default=true' : '');
   }
 
@@ -311,11 +314,17 @@
 
   function updateRingInput() { get('rings').disabled = saving || !get('enabled').checked; }
 
-  get('open-settings').onclick = () => {
+  function openSettings(useDefault) {
     const box = current();
+    defaultMode = useDefault;
     closePlayer();
     pendingGreeting = null;
-    get('settings-sub').textContent = box.title;
+    get('settings-title').textContent = useDefault ? 'Default greeting' : 'Mailbox settings';
+    get('settings-sub').textContent = useDefault ? 'All mailboxes' : box.title;
+    get('call-handling').hidden = useDefault;
+    get('apply-default-row').hidden = !useDefault;
+    get('apply-default').checked = false;
+    get('reset-greeting').hidden = useDefault;
     get('enabled').checked = box.settings.enabled;
     get('rings').value = box.settings.rings;
     get('ring-hint').textContent = 'About ' + data.seconds_per_ring + ' seconds per ring.';
@@ -326,7 +335,9 @@
     updateRingInput();
     updateGreeting();
     settings.showModal();
-  };
+  }
+  get('open-settings').onclick = () => openSettings(false);
+  get('open-default').onclick = () => openSettings(true);
   get('enabled').onchange = updateRingInput;
   for (const id of ['cancel', 'close-settings']) get(id).onclick = () => settings.close();
   settings.addEventListener('cancel', event => { if (saving) event.preventDefault(); });
@@ -353,6 +364,26 @@
     get('greet-play').innerHTML = icon(greeting.paused ? 'play' : 'pause');
   });
 
+  async function saveDefault(wav) {
+    if (wav) {
+      await request('/default/greeting', { method: 'PUT', headers: { 'Content-Type': 'audio/wav' }, body: wav });
+      pendingGreeting = null;
+      get('upload').value = '';
+      updateGreeting();
+    }
+    if (get('apply-default').checked) {
+      try {
+        for (const mailbox of data.mailboxes) {
+          if (!mailbox.custom_greeting) continue;
+          await request(mailboxPath(mailbox) + '/greeting', { method: 'DELETE' });
+          mailbox.custom_greeting = false;
+        }
+      } catch {
+        throw new Error('The default greeting is saved. Some mailboxes still have custom greetings. Save again to retry.');
+      }
+    }
+  }
+
   get('settings-form').onsubmit = async event => {
     event.preventDefault();
     const box = current();
@@ -367,6 +398,13 @@
     try {
       // Validate and convert before saving either setting.
       const wav = pendingGreeting instanceof File ? await greetingWav(pendingGreeting) : null;
+      if (defaultMode) {
+        if (!wav && !get('apply-default').checked) throw new Error('Choose an audio file to update the default greeting.');
+        await saveDefault(wav);
+        settings.close();
+        notify('Default greeting saved.');
+        return;
+      }
       if (wav || reset) {
         await request(mailboxPath(box) + '/greeting', wav
           ? { method: 'PUT', headers: { 'Content-Type': 'audio/wav' }, body: wav }
