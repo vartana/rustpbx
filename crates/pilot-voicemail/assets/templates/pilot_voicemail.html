@@ -28,6 +28,22 @@
                 <button type="submit" class="rounded-lg bg-sky-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-sky-500">Save</button>
             </fieldset>
         </form>
+        <section class="space-y-2 border-t border-slate-200 pt-4">
+            <p class="text-sm font-medium text-slate-900">Greeting</p>
+            <p data-greeting-kind class="text-sm text-slate-500"></p>
+            <audio data-preview controls preload="none" class="max-w-full"></audio>
+            <form data-greeting class="space-y-2">
+                <fieldset class="flex flex-wrap items-center gap-3">
+                    <label class="text-sm text-slate-700">
+                        <span class="sr-only">Greeting audio file</span>
+                        <input name="greeting_file" type="file" accept="audio/*,.wav,.mp3,.m4a" required>
+                    </label>
+                    <button type="submit" class="rounded-lg bg-sky-600 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-500">Save greeting</button>
+                    <button data-reset type="button" class="rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-50">Use default greeting</button>
+                </fieldset>
+                <p class="text-xs text-slate-500">Upload up to 60 seconds of audio. RustPBX adds the beep.</p>
+            </form>
+        </section>
         <p data-empty class="text-sm text-slate-500">No messages.</p>
         <ul class="divide-y divide-slate-200 text-sm text-slate-700"></ul>
     </article>
@@ -52,9 +68,80 @@
     if (text) node.textContent = text;
     return node;
   }
+  async function greetingWav(file) {
+    if (file.size > 20 * 1024 * 1024) throw new Error('Choose an audio file smaller than 20 MB.');
+    const rate = 8000;
+    const context = new AudioContext();
+    let source;
+    try {
+      source = await context.decodeAudioData(await file.arrayBuffer());
+    } catch {
+      throw new Error('This browser could not read the audio. Try a WAV or MP3 file.');
+    } finally {
+      await context.close();
+    }
+    if (source.duration <= 0 || source.duration > 60) throw new Error('Choose a greeting up to 60 seconds long.');
+    const offline = new OfflineAudioContext(1, Math.max(1, Math.floor(source.duration * rate)), rate);
+    const node = offline.createBufferSource();
+    node.buffer = source;
+    node.connect(offline.destination);
+    node.start();
+    const samples = (await offline.startRendering()).getChannelData(0);
+    const wav = new DataView(new ArrayBuffer(44 + samples.length * 2));
+    const text = (offset, value) => [...value].forEach((char, i) => wav.setUint8(offset + i, char.charCodeAt(0)));
+    text(0, 'RIFF'); wav.setUint32(4, wav.byteLength - 8, true); text(8, 'WAVEfmt ');
+    wav.setUint32(16, 16, true); wav.setUint16(20, 1, true); wav.setUint16(22, 1, true);
+    wav.setUint32(24, rate, true); wav.setUint32(28, rate * 2, true);
+    wav.setUint16(32, 2, true); wav.setUint16(34, 16, true);
+    text(36, 'data'); wav.setUint32(40, samples.length * 2, true);
+    samples.forEach((sample, i) => wav.setInt16(44 + i * 2, Math.max(-32768, Math.min(32767, Math.round(sample * 32768))), true));
+    return wav.buffer;
+  }
+  function wireGreeting(root, mailbox) {
+    const form = root.querySelector('[data-greeting]');
+    const fields = form.querySelector('fieldset');
+    const preview = root.querySelector('[data-preview]');
+    const reset = root.querySelector('[data-reset]');
+    const kind = root.querySelector('[data-greeting-kind]');
+    const path = '/' + mailbox.key + '/greeting';
+    preview.setAttribute('aria-label', mailbox.title + ' greeting');
+    function refresh(custom) {
+      kind.textContent = custom ? 'Custom greeting' : 'Default greeting';
+      reset.hidden = !custom;
+      preview.src = api + path + '?v=' + Date.now();
+    }
+    refresh(mailbox.custom_greeting);
+    async function change(method, file) {
+      fields.disabled = true;
+      try {
+        const options = { method };
+        if (file) {
+          options.body = await greetingWav(file);
+          options.headers = { 'Content-Type': 'audio/wav' };
+        }
+        await request(path, options);
+        form.reset();
+        refresh(method === 'PUT');
+        feedback.textContent = mailbox.title + (file ? ' greeting saved.' : ' default greeting restored.');
+      } catch (error) {
+        feedback.textContent = error.message;
+      } finally {
+        fields.disabled = false;
+      }
+    }
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      const file = form.elements.greeting_file.files[0];
+      if (file) change('PUT', file);
+    });
+    reset.addEventListener('click', () => {
+      if (confirm('Restore the default greeting for ' + mailbox.title + '?')) change('DELETE');
+    });
+  }
   function card(mailbox) {
     const root = document.querySelector('#mailbox-card').content.firstElementChild.cloneNode(true);
     root.querySelector('h2').textContent = mailbox.title;
+    wireGreeting(root, mailbox);
     const form = root.querySelector('form');
     const fields = form.querySelector('fieldset');
     const enabled = form.elements.enabled;

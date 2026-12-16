@@ -1,3 +1,4 @@
+mod greeting;
 mod inbox;
 mod message;
 mod store;
@@ -198,6 +199,31 @@ fn normalize_did(value: &str) -> Option<&str> {
     (digits.len() == 10 && digits.bytes().all(|digit| digit.is_ascii_digit())).then_some(digits)
 }
 
+async fn routed_mailbox(server: &SipServerInner, dialplan: &Dialplan) -> Option<Mailbox> {
+    if dialplan.call_forwarding.is_some() || dialplan.busy_wait.is_some() {
+        return None;
+    }
+    let DialplanFlow::Targets(strategy) = &dialplan.flow else {
+        return None;
+    };
+    let mut mailbox = None;
+    for target in strategy.locations() {
+        let uri = target.registered_aor.as_ref().unwrap_or(&target.aor);
+        let candidate = match uri.user()? {
+            "9901" => Mailbox::One,
+            "9902" => Mailbox::Two,
+            _ => return None,
+        };
+        if mailbox.is_some_and(|known| known != candidate)
+            || !server.is_same_realm(&uri.host().to_string()).await
+        {
+            return None;
+        }
+        mailbox = Some(candidate);
+    }
+    mailbox
+}
+
 #[async_trait]
 impl DialplanInspector for VoicemailAddon {
     async fn inspect_dialplan(
@@ -225,7 +251,15 @@ impl DialplanInspector for VoicemailAddon {
                 {
                     Mailbox::Group
                 }
-                _ => return dialplan.into(),
+                _ => {
+                    // Follow the PBX's already-resolved carrier route. In
+                    // particular, the dialed DID need not equal the local
+                    // extension, and a bare local AoR is valid when offline.
+                    let Some(extension) = routed_mailbox(&server, &dialplan).await else {
+                        return dialplan.into();
+                    };
+                    extension
+                }
             }
         } else {
             if !matches!(dialplan.flow, DialplanFlow::Targets(_))

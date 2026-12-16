@@ -207,7 +207,18 @@ media_proxy = "all"
 dest = "sip:{self.sip_host}:{self.carrier_port}"
 direction = "inbound"
 inbound_hosts = ["{self.sip_host}:{self.carrier_port}"]
-incoming_to_user_prefix = "^1?4155550198$"
+incoming_to_user_prefix = "^1?415555019[78]$"
+
+[[proxy.routes]]
+name = "synthetic carrier DID to 9901"
+source_trunks = ["local_carrier"]
+
+[proxy.routes.match]
+"to.user" = "^1?4155550197$"
+
+[proxy.routes.rewrite]
+"to.user" = "9901"
+"to.host" = "{self.sip_host}"
 
 [[proxy.user_backends]]
 type = "memory"
@@ -266,7 +277,7 @@ allow_registration = false
             data = json.dumps(data).encode()
             headers = {"Content-Type": "application/json"}
         else:
-            headers = {"Content-Type": "application/x-www-form-urlencoded"} if data else {}
+            headers = {"Content-Type": "audio/wav" if path.endswith("/greeting") else "application/x-www-form-urlencoded"} if data else {}
         token = next((cookie.value for cookie in self.cj if cookie.name == "csrf_token"), None)
         if csrf and token:
             headers["X-CSRF-Token"] = token
@@ -297,7 +308,7 @@ allow_registration = false
             stop(self.process)
 
     def deposit(self, caller, number, mailbox, ringing=(), min_delay=0, max_delay=5, reject=None,
-                finish_by_dtmf=False):
+                finish_by_dtmf=False, greeting_tone=None):
         initial = self.inbox()
         offset = len(caller.events())
         offsets = {phone: len(phone.events()) for phone in ringing}
@@ -350,15 +361,25 @@ allow_registration = false
             receive_rate = sound.getframerate()
             received = array.array("h", sound.readframes(sound.getnframes()))
         width = receive_rate // 10
-        blocks = (received[i:i + width] for i in range(0, len(received) - width, width // 2))
-        assert any(tone_energy(block, receive_rate, 1000) > max(0.4 * width * sum(v * v for v in block), 1e10)
-                   for block in blocks), f"{mailbox}: the caller did not receive the beep"
+        for tone in (1000, greeting_tone) if greeting_tone else (1000,):
+            blocks = (received[i:i + width] for i in range(0, len(received) - width, width // 2))
+            assert any(tone_energy(block, receive_rate, tone) > max(0.4 * width * sum(v * v for v in block), 1e10)
+                       for block in blocks), f"{mailbox}: the caller did not receive the {tone} Hz tone"
         print(f"{mailbox}: recorded caller audio after {elapsed:.1f}s in the right inbox", flush=True)
         return message_id
 
     def message_after(self, key, initial):
         new = self.inbox()[key]["messages"]
         return new[0]["id"] if len(new) == len(initial[key]["messages"]) + 1 else None
+
+
+def greeting_fixture(tone):
+    output = io.BytesIO()
+    with wave.open(output, "wb") as sound:
+        sound.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
+        samples = array.array("h", (round(5000 * math.sin(2 * math.pi * tone * i / RATE)) for i in range(RATE)))
+        sound.writeframes(samples.tobytes())
+    return output.getvalue()
 
 
 def exercise(lab):
@@ -375,7 +396,7 @@ def exercise(lab):
     second = Phone(lab, "9902", lab.password)
     external = Phone(lab, "4155550199", None, local_port=lab.carrier_port)
 
-    own = lab.deposit(caller, "9901", "9901", ringing=(first,), min_delay=5.5, max_delay=10)
+    own = lab.deposit(external, "14155550197", "9901", ringing=(first,), min_delay=5.5, max_delay=10)
     time.sleep(1)
 
     offsets = [len(p.events()) for p in (caller, first, second)]
@@ -422,6 +443,17 @@ def exercise(lab):
     print("Disabled mailboxes skip voicemail, and the disabled group still rings", flush=True)
 
     first.close()
+    greetings = {key: f"/api/pilot-voicemail/{key}/greeting" for key in ("9901", "9902", "group")}
+    assert lab.http(greetings["9901"], expected=401, anonymous=True)
+    lab.http(greetings["9901"], "PUT", greeting_fixture(430), 403, csrf=False)
+    lab.http(greetings["9901"], "PUT", b"invalid WAV", 422)
+    default_greeting = lab.http(greetings["group"])
+    lab.http(greetings["9901"], "PUT", greeting_fixture(430), 204)
+    lab.http(greetings["9902"], "PUT", greeting_fixture(540), 204)
+    assert lab.http(greetings["9901"]) != lab.http(greetings["9902"])
+    assert lab.http(greetings["group"]) == default_greeting
+    lab.deposit(external, "14155550197", "9901", max_delay=3, greeting_tone=430)
+    print("Carrier DID follows the PBX route to the offline extension and plays its custom greeting", flush=True)
     lab.configure("group", True, 1)
     lab.deposit(external, "14155550198", "group", max_delay=3, finish_by_dtmf=True)
     lab.configure("group", False, 1)
@@ -429,6 +461,11 @@ def exercise(lab):
     lab.close()
     lab.start()
     contents = lab.inbox()
+    assert contents["9901"]["custom_greeting"] and contents["9902"]["custom_greeting"]
+    assert not contents["group"]["custom_greeting"]
+    lab.http(greetings["9901"], "DELETE", expected=204)
+    assert lab.http(greetings["9901"]) == default_greeting
+    assert lab.inbox()["9902"]["custom_greeting"]
     assert contents["9902"]["settings"] == {"enabled": False, "rings": 2}
     assert contents["group"]["settings"] == {"enabled": False, "rings": 1}
     for key, expected_id in (("9901", own), ("9902", offline), ("group", shared)):

@@ -64,7 +64,13 @@ impl CallApp for MessageApp {
             });
         }
         controller.answer().await?;
-        let track = controller.play_audio(&self.greeting, false).await?;
+        let custom = self.store.greeting(self.mailbox);
+        let greeting = if self.store.has_greeting(self.mailbox).await {
+            custom.to_string_lossy().into_owned()
+        } else {
+            self.greeting.clone()
+        };
+        let track = controller.play_audio(&greeting, false).await?;
         self.greeting_track = Some(track.track_id().to_owned());
         Ok(AppAction::Continue)
     }

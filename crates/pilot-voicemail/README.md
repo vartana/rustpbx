@@ -3,7 +3,8 @@
 Pilot Voicemail adds separate mailboxes for extensions 9901 and 9902 and a
 shared mailbox for their ring group. In the RustPBX console, administrators
 can enable each mailbox, choose a timeout of 1 to 10 rings, and play or delete
-messages. Mailboxes start enabled at four rings. Each ring represents about
+messages. Each mailbox also has its own greeting. Upload up to 60 seconds of
+audio, preview it, or restore the default greeting. Mailboxes start enabled at four rings. Each ring represents about
 six seconds of waiting. Busy or unregistered phones are skipped. The enabled
 mailbox answers immediately when every destination is unavailable.
 
@@ -66,7 +67,8 @@ Set CapRover's HTTP container port to the RustPBX console port, usually 8080.
 Use the app's configured SIP and RTP ports for telephony. For a rehearsal,
 use fresh volumes, separate ports, and test extensions.
 
-The add-on can take over a public DID only when an explicit
+A carrier call routed directly to extension 9901 or 9902 follows that
+extension’s voicemail settings. To send a specific DID to the shared group, add an explicit
 `[addons.pilot_voicemail.group_inbound]` section matches the named inbound
 trunk and the NANP DID. Use the `trunk` and `did` keys in that section and
 restart RustPBX after changing it. Remove the section and restart to return

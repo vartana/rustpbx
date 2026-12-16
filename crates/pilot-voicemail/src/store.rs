@@ -187,6 +187,45 @@ impl Store {
         Ok(())
     }
 
+    pub fn greeting(&self, mailbox: Mailbox) -> PathBuf {
+        self.root.join(mailbox.key()).join("greeting.wav")
+    }
+
+    pub async fn has_greeting(&self, mailbox: Mailbox) -> bool {
+        fs::symlink_metadata(self.greeting(mailbox))
+            .await
+            .is_ok_and(|metadata| metadata.file_type().is_file())
+    }
+
+    pub async fn save_greeting(&self, mailbox: Mailbox, bytes: &[u8]) -> Result<()> {
+        let destination = self.greeting(mailbox);
+        let staged = destination.with_extension(format!("{}.tmp", Uuid::new_v4()));
+        let result = async {
+            let mut file = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&staged)
+                .await?;
+            file.write_all(bytes).await?;
+            file.sync_all().await?;
+            fs::rename(&staged, &destination).await?;
+            Ok(())
+        }
+        .await;
+        if result.is_err() {
+            let _ = fs::remove_file(staged).await;
+        }
+        result
+    }
+
+    pub async fn reset_greeting(&self, mailbox: Mailbox) -> Result<()> {
+        match fs::remove_file(self.greeting(mailbox)).await {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            result => Ok(result?),
+        }
+    }
+
     pub fn pending(&self, mailbox: Mailbox, id: Uuid) -> PathBuf {
         self.root
             .join(mailbox.key())

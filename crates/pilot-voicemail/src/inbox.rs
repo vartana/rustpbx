@@ -1,7 +1,7 @@
 use axum::{
     Extension, Json, Router,
-    body::Body,
-    extract::{Path, State},
+    body::{Body, Bytes},
+    extract::{DefaultBodyLimit, Path, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
@@ -16,7 +16,7 @@ use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
 use crate::{
-    PAGE, VoicemailAddon,
+    PAGE, VoicemailAddon, greeting,
     store::{Mailbox, SECONDS_PER_RING, Settings},
 };
 
@@ -34,6 +34,13 @@ pub fn api(addon: VoicemailAddon) -> Router<Arc<ConsoleState>> {
         .route(
             "/pilot-voicemail/{mailbox}/messages/{id}",
             get(audio).delete(delete),
+        )
+        .route(
+            "/pilot-voicemail/{mailbox}/greeting",
+            get(preview_greeting)
+                .put(set_greeting)
+                .delete(reset_greeting)
+                .layer(DefaultBodyLimit::max(greeting::MAX_BYTES)),
         )
         .layer(axum::middleware::from_fn(csrf_guard))
         .layer(Extension(addon))
@@ -75,6 +82,7 @@ async fn list(
             "key": mailbox.key(),
             "title": mailbox.title(),
             "settings": runtime.store.settings(mailbox).await,
+            "custom_greeting": runtime.store.has_greeting(mailbox).await,
             "messages": runtime.store.messages(mailbox).await.map_err(internal)?,
         }));
     }
@@ -116,7 +124,61 @@ async fn audio(
     require_admin(&auth)?;
     let runtime = addon.current().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let mailbox = Mailbox::from_key(&key).ok_or(StatusCode::NOT_FOUND)?;
-    let path = runtime.store.message(mailbox, id);
+    wav_response(runtime.store.message(mailbox, id)).await
+}
+
+async fn preview_greeting(
+    auth: AuthRequired,
+    Extension(addon): Extension<VoicemailAddon>,
+    Path(key): Path<String>,
+) -> Result<Response, StatusCode> {
+    require_admin(&auth)?;
+    let runtime = addon.current().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let mailbox = Mailbox::from_key(&key).ok_or(StatusCode::NOT_FOUND)?;
+    if runtime.store.has_greeting(mailbox).await {
+        match wav_response(runtime.store.greeting(mailbox)).await {
+            Err(StatusCode::NOT_FOUND) => {}
+            result => return result,
+        }
+    }
+    wav_response(runtime.greeting.clone().into()).await
+}
+
+async fn set_greeting(
+    auth: AuthRequired,
+    Extension(addon): Extension<VoicemailAddon>,
+    Path(key): Path<String>,
+    bytes: Bytes,
+) -> Result<StatusCode, StatusCode> {
+    require_admin(&auth)?;
+    let runtime = addon.current().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let mailbox = Mailbox::from_key(&key).ok_or(StatusCode::NOT_FOUND)?;
+    let audio = greeting::with_beep(&bytes).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+    runtime
+        .store
+        .save_greeting(mailbox, &audio)
+        .await
+        .map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn reset_greeting(
+    auth: AuthRequired,
+    Extension(addon): Extension<VoicemailAddon>,
+    Path(key): Path<String>,
+) -> Result<StatusCode, StatusCode> {
+    require_admin(&auth)?;
+    let runtime = addon.current().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let mailbox = Mailbox::from_key(&key).ok_or(StatusCode::NOT_FOUND)?;
+    runtime
+        .store
+        .reset_greeting(mailbox)
+        .await
+        .map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn wav_response(path: std::path::PathBuf) -> Result<Response, StatusCode> {
     let metadata = tokio::fs::symlink_metadata(&path)
         .await
         .map_err(file_error)?;
@@ -124,10 +186,11 @@ async fn audio(
         return Err(StatusCode::NOT_FOUND);
     }
     let file = tokio::fs::File::open(path).await.map_err(file_error)?;
+    let length = file.metadata().await.map_err(internal)?.len();
     Ok((
         [
             (header::CONTENT_TYPE, "audio/wav".to_owned()),
-            (header::CONTENT_LENGTH, metadata.len().to_string()),
+            (header::CONTENT_LENGTH, length.to_string()),
             (header::CACHE_CONTROL, "private, no-store".to_owned()),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
         ],
