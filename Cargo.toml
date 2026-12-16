@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     ".",
+    "crates/pilot-voicemail",
     "crates/rustpbx-models",
     "crates/rustpbx-storage",
     "crates/rustpbx-http-util",
