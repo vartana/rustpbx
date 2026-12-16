@@ -2,7 +2,9 @@ services:
   # Official VoiceStudio backend image. Keep this digest pinned; update intentionally.
   voicestudio:
     platform: linux/amd64
-    image: ghcr.io/debpalash/voicestudio@sha256:fa41d1f844f5c8db20fc1bfa1842baae695090e689f72d9149f30750577637f7
+    build:
+      context: .
+      dockerfile: Dockerfile.voicestudio
     environment:
       OMNIVOICE_API_KEY: ${VOICESTUDIO_API_KEY:?set in .env}
       OMNIVOICE_DATA_DIR: /app/omnivoice_data
@@ -19,6 +21,7 @@ services:
       RECEPTIONIST_BEARER_TOKEN: ${RECEPTIONIST_BEARER_TOKEN:?set in .env}
       VOICESTUDIO_URL: http://voicestudio:3900
       VOICESTUDIO_API_KEY: ${VOICESTUDIO_API_KEY:?set in .env}
+      VOICESTUDIO_ENGINE: ${VOICESTUDIO_ENGINE:-pockettts}
     depends_on:
       voicestudio:
         condition: service_started

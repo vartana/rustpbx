@@ -65,10 +65,14 @@ def test_transcribe_accepts_pbx_wave_in_memory(client, monkeypatch):
     assert response.json() == {"text": "I need help with an invoice."}
 
 
-def test_synthesis_surfaces_upstream_licence_or_key_error(client):
+@pytest.mark.parametrize(("status", "detail"), [
+    (403, {"code": "model_licence_required"}),
+    (400, "PocketTTS license not accepted. Open Model Catalogue."),
+])
+def test_synthesis_surfaces_upstream_licence_error(client, status, detail):
     client.app.state.client = httpx.AsyncClient(
         transport=httpx.MockTransport(lambda _: httpx.Response(
-            403, json={"detail": {"code": "model_licence_required"}}
+            status, json={"detail": detail}
         )),
     )
     response = client.post("/synthesize", headers=AUTH, json={"voice_id": "clinic_voice", "text": "Hello"})

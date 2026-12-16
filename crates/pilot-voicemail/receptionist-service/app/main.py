@@ -157,13 +157,19 @@ async def synthesize(body: SynthesizeRequest, authorization: str | None = Header
         async with app.state.client.stream(
             "POST", f"{settings.voice_url}/generate", data=form,
         ) as response:
-            if response.status_code == 403:
+            if response.status_code in {400, 403}:
                 app.state.synthesis_verified = False
                 try:
                     problem = json.loads(await read_bounded(response, 16_384)).get("detail")
                 except (ValueError, AttributeError):
                     problem = None
-                if isinstance(problem, dict) and problem.get("code") == "model_licence_required":
+                license_required = (
+                    isinstance(problem, dict) and problem.get("code") == "model_licence_required"
+                ) or (
+                    isinstance(problem, str)
+                    and "license not accepted" in problem.casefold()
+                )
+                if license_required:
                     raise HTTPException(status_code=424, detail="the VoiceStudio engine requires model licence approval")
                 raise HTTPException(status_code=502, detail="VoiceStudio denied synthesis")
             response.raise_for_status()
