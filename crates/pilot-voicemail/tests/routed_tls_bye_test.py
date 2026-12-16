@@ -64,6 +64,7 @@ def check(lab):
                                   "a=rtpmap:101 telephone-event/8000", "a=fmtp:101 0-16","a=sendrecv",""])
             request("INVITE", 7150, target, recipient, [("m", f"<{contact}>"),
                     ("Record-Route", f"<{first_hop}>"), ("Record-Route", f"<{second_hop}>"),
+                    ("Privacy", "id"),
                     ("Content-Type", "application/sdp")], offer)
             while True:
                 code, headers, answer = receive()
@@ -92,6 +93,7 @@ def check(lab):
             send("SIP/2.0 200 OK", fields)
             msg = wait_until(lambda:lab.inbox()["9901"]["messages"],label="saved voicemail")
             assert len(msg) == 1
+            assert msg[0]["caller"] is None, msg[0]
             print("Routed TLS BYE preserved the original Contact and both proxy hops, received 200 OK, and saved 9901's message.")
 
 if __name__ == "__main__":

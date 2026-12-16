@@ -27,11 +27,34 @@ impl MessageApp {
         }
     }
 
-    async fn finish(&mut self, recording: &RecordingInfo) -> Result<AppAction> {
+    async fn finish(
+        &mut self,
+        recording: &RecordingInfo,
+        context: &ApplicationContext,
+    ) -> Result<AppAction> {
         if let Some(id) = self.recording.take() {
             let expected = self.store.pending(self.mailbox, id);
             if expected == std::path::Path::new(&recording.path) {
-                self.store.publish(self.mailbox, id).await?;
+                let call = &context.call_info;
+                let private = call.sip_headers.iter().any(|(name, value)| {
+                    name.eq_ignore_ascii_case("privacy")
+                        && value.split(';').any(|part| {
+                            ["id", "user", "header"]
+                                .iter()
+                                .any(|token| part.trim().eq_ignore_ascii_case(token))
+                        })
+                });
+                let caller = (!private)
+                    .then(|| rustpbx::models::call_record::extract_sip_username(&call.caller))
+                    .flatten()
+                    .filter(|value| {
+                        let number = value.strip_prefix('+').unwrap_or(value);
+                        (1..=15).contains(&number.len())
+                            && number.bytes().all(|digit| digit.is_ascii_digit())
+                    });
+                self.store
+                    .publish(self.mailbox, id, caller, recording.duration.as_secs_f64())
+                    .await?;
                 return Ok(AppAction::Hangup {
                     reason: None,
                     code: None,
@@ -101,11 +124,11 @@ impl CallApp for MessageApp {
         &mut self,
         digit: String,
         controller: &mut CallController,
-        _: &ApplicationContext,
+        context: &ApplicationContext,
     ) -> Result<AppAction> {
         if digit == "#" && self.recording.is_some() {
             let recording = controller.stop_recording().await?;
-            return self.finish(&recording).await;
+            return self.finish(&recording, context).await;
         }
         Ok(AppAction::Continue)
     }
@@ -114,8 +137,8 @@ impl CallApp for MessageApp {
         &mut self,
         recording: RecordingInfo,
         _: &mut CallController,
-        _: &ApplicationContext,
+        context: &ApplicationContext,
     ) -> Result<AppAction> {
-        self.finish(&recording).await
+        self.finish(&recording, context).await
     }
 }

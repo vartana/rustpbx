@@ -1,0 +1,435 @@
+<script>
+(() => {
+  const root = document.getElementById('pilot-voicemail');
+  const get = id => root.querySelector('#' + id);
+  const api = root.dataset.api;
+  const sidebar = get('mail-list');
+  const messages = get('vm-messages');
+  const settings = get('settings');
+  const greeting = new Audio();
+  const narrow = matchMedia('(max-width: 680px)');
+  const dateFormat = new Intl.DateTimeFormat(undefined, {
+    year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'
+  });
+  const zoneFormat = new Intl.DateTimeFormat(undefined, { timeZoneName: 'short' });
+  const icon = name => '<svg aria-hidden="true"><use href="#vm-i-' + name + '"/></svg>';
+  const make = (tag, className, text) => {
+    const node = document.createElement(tag);
+    node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+  const button = (label, className, glyph) => {
+    const node = make('button', className);
+    node.type = 'button';
+    node.setAttribute('aria-label', label);
+    node.innerHTML = icon(glyph);
+    return node;
+  };
+
+  let data;
+  let currentKey;
+  let activePlayer;
+  let pendingGreeting;
+  let previewUrl;
+  let saving = false;
+  let refreshing = false;
+  let pendingInboxRefresh = false;
+  let toastTimer;
+  const current = () => data.mailboxes.find(box => box.key === currentKey);
+  const mailboxPath = box => '/' + encodeURIComponent(box.key);
+  const messagePath = (box, message) => mailboxPath(box) + '/messages/' + encodeURIComponent(message.id);
+
+  async function request(path, options = {}) {
+    const csrf = document.cookie.split('; ').find(entry => entry.startsWith('csrf_token='));
+    const response = await fetch(api + path, {
+      credentials: 'same-origin', cache: 'no-store', ...options,
+      headers: { 'X-CSRF-Token': csrf?.slice('csrf_token='.length) || '', ...options.headers },
+    });
+    if (!response.ok) {
+      if (response.status === 401 || response.status === 403) {
+        throw new Error('Your session may have expired. Sign in and try again.');
+      }
+      throw new Error('Request failed (' + response.status + ').');
+    }
+    return response;
+  }
+
+  function notify(text) {
+    const toast = get('toast');
+    toast.textContent = text;
+    toast.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toast.hidden = true; }, 3200);
+  }
+
+  function renderMailboxes() {
+    const filter = get('mail-search').value.trim().toLowerCase();
+    const lastFocus = document.activeElement?.dataset.mailbox;
+    const list = document.createDocumentFragment();
+    const boxes = data.mailboxes.filter(box => [
+      box.title, box.display_name, box.key === 'group' ? data.group_extension : box.key,
+      ...(box.key === 'group' ? data.group_members : []),
+    ].filter(Boolean).join(' ').toLowerCase().includes(filter));
+
+    for (const [label, shared] of [['Shared', true], ['Extensions', false]]) {
+      const group = boxes.filter(box => (box.key === 'group') === shared);
+      if (!group.length) continue;
+      list.append(make('div', 'list-caption', label));
+      for (const box of group) {
+        const item = make('button', 'mail-row');
+        item.type = 'button';
+        item.dataset.mailbox = box.key;
+        item.setAttribute('aria-current', box.key === currentKey ? 'true' : 'false');
+        const symbol = make('span', 'mail-symbol');
+        symbol.innerHTML = icon(shared ? 'group' : 'user');
+        const description = make('span', '');
+        const subtitle = shared
+          ? 'Group ' + data.group_extension + ' · ' + data.group_members.join(', ')
+          : box.display_name || 'Personal mailbox';
+        description.append(make('span', 'mail-label', box.title), make('span', 'mail-sub', subtitle));
+        const count = make('span', 'count', box.messages.length);
+        count.setAttribute('aria-label', box.messages.length + ' messages');
+        item.append(symbol, description, count);
+        item.onclick = () => selectMailbox(box.key);
+        list.append(item);
+      }
+    }
+    if (!boxes.length) list.append(make('p', 'no-match', 'No match. Try an extension number or mailbox name.'));
+    sidebar.replaceChildren(list);
+    if (lastFocus) sidebar.querySelector('[data-mailbox="' + CSS.escape(lastFocus) + '"]')?.focus({ preventScroll: true });
+  }
+
+  function selectMailbox(key) {
+    currentKey = key;
+    get('caller-search').value = '';
+    get('workbench').dataset.screen = 'inbox';
+    renderMailboxes();
+    renderHeader();
+    renderMessages();
+    if (narrow.matches) get('mailback').focus();
+  }
+
+  function renderHeader() {
+    const box = current();
+    get('inbox-title').textContent = box.title;
+    get('mail-status').textContent = box.settings.enabled ? 'Voicemail enabled' : 'Voicemail disabled';
+    get('mail-status').classList.toggle('off', !box.settings.enabled);
+    get('mail-summary').textContent = (box.key === 'group' ? 'Group ' + data.group_extension + ' · ' : '') +
+      box.messages.length + (box.messages.length === 1 ? ' message' : ' messages');
+  }
+
+  function callerLabel(value) {
+    if (!value) return 'Unknown caller';
+    const nanp = value.match(/^(?:\+?1)?(\d{3})(\d{3})(\d{4})$/);
+    return nanp ? '(' + nanp[1] + ') ' + nanp[2] + '-' + nanp[3] : value;
+  }
+
+  function duration(seconds) {
+    if (seconds == null) return '—';
+    const rounded = Math.round(seconds);
+    return Math.floor(rounded / 60) + ':' + String(rounded % 60).padStart(2, '0');
+  }
+
+  function closePlayer() {
+    if (!activePlayer) return;
+    const { row, play, panel, audio, url } = activePlayer;
+    activePlayer = null;
+    audio.pause();
+    if (url) URL.revokeObjectURL(url);
+    panel.remove();
+    row.classList.remove('selected');
+    play.setAttribute('aria-expanded', 'false');
+  }
+
+  async function openPlayer(box, message, label, row, play) {
+    if (activePlayer?.row === row) {
+      closePlayer();
+      if (pendingInboxRefresh) {
+        renderMessages();
+        get('caller-search').focus();
+      }
+      return;
+    }
+    closePlayer();
+    const path = messagePath(box, message);
+    const panel = make('div', 'player');
+    const audio = make('audio', '');
+    audio.setAttribute('aria-label', 'Voicemail from ' + label);
+    audio.controls = true;
+    const notice = make('span', 'helper', 'Loading recording…');
+    audio.hidden = true;
+    const download = make('a', 'download');
+    download.href = api + path;
+    download.download = 'voicemail-' + message.id + '.wav';
+    download.setAttribute('aria-label', 'Download voicemail from ' + label);
+    download.innerHTML = icon('download');
+    const remove = button('Delete voicemail from ' + label, 'delete', 'trash');
+    remove.onclick = async () => {
+      if (!confirm('Delete this voicemail?')) return;
+      remove.disabled = true;
+      try {
+        await request(path, { method: 'DELETE' });
+        const storedBox = data.mailboxes.find(entry => entry.key === box.key);
+        storedBox.messages = storedBox.messages.filter(entry => entry.id !== message.id);
+        renderMailboxes();
+        if (currentKey === box.key) {
+          renderHeader();
+          renderMessages();
+          get('caller-search').focus();
+        }
+        notify('Message deleted.');
+      } catch (error) {
+        notify(error.message);
+        remove.disabled = false;
+      }
+    };
+    panel.append(notice, audio, download, remove);
+    row.append(panel);
+    row.classList.add('selected');
+    play.setAttribute('aria-expanded', 'true');
+    const player = { row, play, panel, audio };
+    activePlayer = player;
+    try {
+      const blob = await (await request(path)).blob();
+      if (activePlayer !== player) return;
+      player.url = URL.createObjectURL(blob);
+      audio.src = player.url;
+      notice.hidden = true;
+      audio.hidden = false;
+      await audio.play().catch(() => {});
+    } catch (error) {
+      if (activePlayer === player) notice.textContent = error.message;
+    }
+  }
+
+  function renderMessages() {
+    pendingInboxRefresh = false;
+    closePlayer();
+    const box = current();
+    const query = get('caller-search').value.toLowerCase().trim();
+    const digits = query.replace(/\D/g, '');
+    const records = box.messages.filter(message => !query || (digits
+      ? message.caller?.replace(/\D/g, '').includes(digits)
+      : callerLabel(message.caller).toLowerCase().includes(query)));
+    if (get('sort').value === 'oldest') records.reverse();
+    const list = document.createDocumentFragment();
+    for (const message of records) {
+      const label = callerLabel(message.caller);
+      const date = new Date(message.received_at * 1000);
+      const row = make('article', 'message');
+      const line = make('div', 'message-line');
+      const caller = make('span', 'caller');
+      caller.innerHTML = icon('phone');
+      caller.append(document.createTextNode(label));
+      const received = make('time', 'time', dateFormat.format(date));
+      received.dateTime = date.toISOString();
+      const zone = zoneFormat.formatToParts(date).find(part => part.type === 'timeZoneName')?.value;
+      if (zone) received.append(make('span', 'zone', ' ' + zone));
+      const play = button('Play voicemail from ' + label, 'play', 'play');
+      play.setAttribute('aria-expanded', 'false');
+      play.onclick = () => openPlayer(box, message, label, row, play);
+      line.append(caller, received, make('span', 'duration', duration(message.duration_seconds)), play);
+      row.append(line);
+      list.append(row);
+    }
+    if (!records.length) {
+      const empty = make('div', 'empty');
+      empty.append(make('strong', '', query ? 'No matching messages' : 'No voicemail yet'),
+        make('p', '', query ? 'Try a different number or clear the search.' : 'New recordings will appear here.'));
+      list.append(empty);
+    }
+    messages.replaceChildren(list);
+  }
+
+  async function refresh() {
+    if (refreshing || settings.open || saving) return;
+    refreshing = true;
+    try {
+      const next = await (await request('')).json();
+      if (settings.open || saving) return;
+      if (data && JSON.stringify(next) === JSON.stringify(data)) return;
+      const previous = data && current();
+      data = next;
+      currentKey ||= data.mailboxes.find(box => box.key !== 'group')?.key || data.mailboxes[0].key;
+      root.querySelector('.inbox').hidden = false;
+      get('open-settings').disabled = false;
+      renderMailboxes();
+      renderHeader();
+      if (!previous || JSON.stringify(previous.messages) !== JSON.stringify(current().messages)) {
+        if (!activePlayer) renderMessages();
+        else pendingInboxRefresh = true;
+      }
+    } catch (error) {
+      if (!data) {
+        const retry = make('button', 'button', 'Retry');
+        retry.onclick = refresh;
+        const notice = make('div', 'no-match');
+        notice.append(make('p', '', 'Could not load mailboxes. ' + error.message), retry);
+        sidebar.replaceChildren(notice);
+      }
+    } finally {
+      refreshing = false;
+    }
+  }
+
+  get('mail-search').addEventListener('input', () => { if (data) renderMailboxes(); });
+  get('caller-search').addEventListener('input', renderMessages);
+  get('sort').addEventListener('change', renderMessages);
+  get('mailback').onclick = () => {
+    closePlayer();
+    get('workbench').dataset.screen = 'mailboxes';
+    get('mail-search').focus();
+  };
+
+  function disposePreview() {
+    greeting.pause();
+    greeting.removeAttribute('src');
+    greeting.load();
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = null;
+  }
+
+  function updateGreeting() {
+    disposePreview();
+    const box = current();
+    const staged = pendingGreeting instanceof File;
+    const custom = staged || (box.custom_greeting && pendingGreeting !== 'reset');
+    get('greet-kind').textContent = custom ? 'Custom greeting' : 'Default greeting';
+    get('greet-detail').textContent = staged ? pendingGreeting.name
+      : custom ? 'Saved for this mailbox' : 'RustPBX standard greeting';
+    get('reset-greeting').disabled = !custom || saving;
+    if (staged) previewUrl = URL.createObjectURL(pendingGreeting);
+    greeting.src = previewUrl || api + mailboxPath(box) + '/greeting' +
+      (pendingGreeting === 'reset' ? '?default=true' : '');
+  }
+
+  function settingsError(text) {
+    get('settings-error').textContent = text;
+    get('settings-error').hidden = !text;
+  }
+
+  function updateRingInput() { get('rings').disabled = saving || !get('enabled').checked; }
+
+  get('open-settings').onclick = () => {
+    const box = current();
+    closePlayer();
+    pendingGreeting = null;
+    get('settings-sub').textContent = box.title;
+    get('enabled').checked = box.settings.enabled;
+    get('rings').value = box.settings.rings;
+    get('ring-hint').textContent = 'About ' + data.seconds_per_ring + ' seconds per ring.';
+    get('offline-hint').textContent = box.key === 'group' ? 'If all group members are unavailable, voicemail answers immediately.'
+      : 'If the extension is unavailable, voicemail answers immediately.';
+    get('upload').value = '';
+    settingsError('');
+    updateRingInput();
+    updateGreeting();
+    settings.showModal();
+  };
+  get('enabled').onchange = updateRingInput;
+  for (const id of ['cancel', 'close-settings']) get(id).onclick = () => settings.close();
+  settings.addEventListener('cancel', event => { if (saving) event.preventDefault(); });
+  settings.addEventListener('close', disposePreview);
+  get('upload').onchange = event => {
+    if (!event.target.files[0]) return;
+    pendingGreeting = event.target.files[0];
+    settingsError('');
+    updateGreeting();
+  };
+  get('reset-greeting').onclick = () => {
+    pendingGreeting = current().custom_greeting ? 'reset' : null;
+    get('upload').value = '';
+    updateGreeting();
+  };
+  get('greet-play').onclick = async () => {
+    if (!greeting.paused) { greeting.pause(); return; }
+    try { await greeting.play(); }
+    catch { if (settings.open) settingsError('Could not play this greeting.'); }
+  };
+  for (const type of ['play', 'pause', 'ended']) greeting.addEventListener(type, () => {
+    const label = greeting.paused ? 'Play greeting' : 'Pause greeting';
+    get('greet-play').setAttribute('aria-label', label);
+    get('greet-play').innerHTML = icon(greeting.paused ? 'play' : 'pause');
+  });
+
+  get('settings-form').onsubmit = async event => {
+    event.preventDefault();
+    const box = current();
+    const form = get('settings-form');
+    const nextSettings = { enabled: get('enabled').checked, rings: Number(get('rings').value) };
+    const controls = [...form.querySelectorAll('button, input')];
+    const reset = pendingGreeting === 'reset';
+    let greetingSaved = false;
+    saving = true;
+    settingsError('');
+    controls.forEach(control => { control.disabled = true; });
+    try {
+      // Validate and convert before saving either setting.
+      const wav = pendingGreeting instanceof File ? await greetingWav(pendingGreeting) : null;
+      if (wav || reset) {
+        await request(mailboxPath(box) + '/greeting', wav
+          ? { method: 'PUT', headers: { 'Content-Type': 'audio/wav' }, body: wav }
+          : { method: 'DELETE' });
+        greetingSaved = true;
+        box.custom_greeting = Boolean(wav);
+        pendingGreeting = null;
+        get('upload').value = '';
+        updateGreeting();
+      }
+      if (box.settings.enabled !== nextSettings.enabled || box.settings.rings !== nextSettings.rings) {
+        await request(mailboxPath(box) + '/settings', {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(nextSettings),
+        });
+        box.settings = nextSettings;
+      }
+      renderHeader();
+      settings.close();
+      notify(box.title + ' settings saved.');
+    } catch (error) {
+      settingsError((greetingSaved ? 'Greeting saved. Call handling settings could not be saved. ' : '') + error.message);
+    } finally {
+      saving = false;
+      controls.forEach(control => { control.disabled = false; });
+      updateRingInput();
+      get('reset-greeting').disabled = !box.custom_greeting && !pendingGreeting;
+    }
+  };
+
+  const zone = zoneFormat.formatToParts(new Date()).find(part => part.type === 'timeZoneName')?.value;
+  if (zone) get('time-heading').textContent = 'Received · ' + zone;
+  get('open-settings').disabled = true;
+  refresh();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+  setInterval(() => { if (!document.hidden) refresh(); }, 30000);
+  async function greetingWav(file) {
+    if (file.size > 20 * 1024 * 1024) throw new Error('Choose an audio file smaller than 20 MB.');
+    const rate = 8000;
+    const context = new AudioContext();
+    let source;
+    try {
+      source = await context.decodeAudioData(await file.arrayBuffer());
+    } catch {
+      throw new Error('This browser could not read the audio. Try a WAV or MP3 file.');
+    } finally {
+      await context.close();
+    }
+    if (source.duration <= 0 || source.duration > 60) throw new Error('Choose a greeting up to 60 seconds long.');
+    const offline = new OfflineAudioContext(1, Math.max(1, Math.floor(source.duration * rate)), rate);
+    const node = offline.createBufferSource();
+    node.buffer = source;
+    node.connect(offline.destination);
+    node.start();
+    const samples = (await offline.startRendering()).getChannelData(0);
+    const wav = new DataView(new ArrayBuffer(44 + samples.length * 2));
+    const text = (offset, value) => [...value].forEach((char, i) => wav.setUint8(offset + i, char.charCodeAt(0)));
+    text(0, 'RIFF'); wav.setUint32(4, wav.byteLength - 8, true); text(8, 'WAVEfmt ');
+    wav.setUint32(16, 16, true); wav.setUint16(20, 1, true); wav.setUint16(22, 1, true);
+    wav.setUint32(24, rate, true); wav.setUint32(28, rate * 2, true);
+    wav.setUint16(32, 2, true); wav.setUint16(34, 16, true);
+    text(36, 'data'); wav.setUint32(40, samples.length * 2, true);
+    samples.forEach((sample, i) => wav.setInt16(44 + i * 2, Math.max(-32768, Math.min(32767, Math.round(sample * 32768))), true));
+    return wav.buffer;
+  }
+})();
+</script>

@@ -1,7 +1,7 @@
 use axum::{
     Extension, Json, Router,
     body::{Body, Bytes},
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
@@ -10,6 +10,7 @@ use rustpbx::console::{
     ConsoleState,
     middleware::{AuthRequired, csrf_guard},
 };
+use serde::Deserialize;
 use serde_json::json;
 use std::{io::ErrorKind, sync::Arc};
 use tokio_util::io::ReaderStream;
@@ -76,11 +77,23 @@ async fn list(
 ) -> Result<Response, StatusCode> {
     require_admin(&auth)?;
     let runtime = addon.current().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let server = runtime.server.upgrade();
     let mut boxes = Vec::with_capacity(Mailbox::ALL.len());
     for mailbox in Mailbox::ALL {
+        let display_name = match &server {
+            Some(server) if mailbox != Mailbox::Group => server
+                .user_backend
+                .get_user(mailbox.key(), Some("localhost"), None)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|user| user.display_name),
+            _ => None,
+        };
         boxes.push(json!({
             "key": mailbox.key(),
             "title": mailbox.title(),
+            "display_name": display_name,
             "settings": runtime.store.settings(mailbox).await,
             "custom_greeting": runtime.store.has_greeting(mailbox).await,
             "messages": runtime.store.messages(mailbox).await.map_err(internal)?,
@@ -91,6 +104,7 @@ async fn list(
         Json(json!({
             "mailboxes": boxes, "seconds_per_ring": SECONDS_PER_RING,
             "group_extension": runtime.options.group_extension,
+            "group_members": Mailbox::Group.members(),
         })),
     )
         .into_response())
@@ -127,15 +141,22 @@ async fn audio(
     wav_response(runtime.store.message(mailbox, id)).await
 }
 
+#[derive(Default, Deserialize)]
+struct GreetingPreview {
+    #[serde(default)]
+    default: bool,
+}
+
 async fn preview_greeting(
     auth: AuthRequired,
     Extension(addon): Extension<VoicemailAddon>,
     Path(key): Path<String>,
+    Query(preview): Query<GreetingPreview>,
 ) -> Result<Response, StatusCode> {
     require_admin(&auth)?;
     let runtime = addon.current().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let mailbox = Mailbox::from_key(&key).ok_or(StatusCode::NOT_FOUND)?;
-    if runtime.store.has_greeting(mailbox).await {
+    if !preview.default && runtime.store.has_greeting(mailbox).await {
         match wav_response(runtime.store.greeting(mailbox)).await {
             Err(StatusCode::NOT_FOUND) => {}
             result => return result,
@@ -207,11 +228,12 @@ async fn delete(
     require_admin(&auth)?;
     let runtime = addon.current().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let mailbox = Mailbox::from_key(&key).ok_or(StatusCode::NOT_FOUND)?;
-    match tokio::fs::remove_file(runtime.store.message(mailbox, id)).await {
-        Ok(()) => Ok(StatusCode::NO_CONTENT),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(StatusCode::NO_CONTENT),
-        Err(error) => Err(internal(error)),
-    }
+    runtime
+        .store
+        .delete_message(mailbox, id)
+        .await
+        .map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn file_error(error: std::io::Error) -> StatusCode {

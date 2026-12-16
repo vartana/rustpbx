@@ -19,6 +19,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 import wave
 
 REPO = Path(__file__).resolve().parents[3]
@@ -397,6 +398,9 @@ def exercise(lab):
     external = Phone(lab, "4155550199", None, local_port=lab.carrier_port)
 
     own = lab.deposit(external, "14155550197", "9901", ringing=(first,), min_delay=5.5, max_delay=10)
+    received = lab.inbox()["9901"]["messages"][0]
+    assert received["caller"] == "4155550199", received
+    assert received["duration_seconds"] > 1, received
     time.sleep(1)
 
     offsets = [len(p.events()) for p in (caller, first, second)]
@@ -450,6 +454,7 @@ def exercise(lab):
     default_greeting = lab.http(greetings["group"])
     lab.http(greetings["9901"], "PUT", greeting_fixture(430), 204)
     lab.http(greetings["9902"], "PUT", greeting_fixture(540), 204)
+    assert lab.http(greetings["9901"] + "?default=true") == default_greeting
     assert lab.http(greetings["9901"]) != lab.http(greetings["9902"])
     assert lab.http(greetings["group"]) == default_greeting
     lab.deposit(external, "14155550197", "9901", max_delay=3, greeting_tone=430)
@@ -459,8 +464,12 @@ def exercise(lab):
     lab.configure("group", False, 1)
 
     lab.close()
+    legacy_id = str(uuid.uuid4())
+    (lab.root / "mail" / "9901" / f"{legacy_id}.wav").write_bytes(greeting_fixture(430))
     lab.start()
     contents = lab.inbox()
+    legacy = next(message for message in contents["9901"]["messages"] if message["id"] == legacy_id)
+    assert legacy["caller"] is None and legacy["duration_seconds"] == 1, legacy
     assert contents["9901"]["custom_greeting"] and contents["9902"]["custom_greeting"]
     assert not contents["group"]["custom_greeting"]
     lab.http(greetings["9901"], "DELETE", expected=204)
@@ -471,6 +480,7 @@ def exercise(lab):
     for key, expected_id in (("9901", own), ("9902", offline), ("group", shared)):
         assert any(message["id"] == expected_id for message in contents[key]["messages"])
     lab.http(f"/api/pilot-voicemail/9901/messages/{own}", "DELETE", expected=204)
+    assert not (lab.root / "mail" / "9901" / f"{own}.json").exists()
     assert all(message["id"] != own for message in lab.inbox()["9901"]["messages"])
     print("Settings and recordings survived restart. Auth, CSRF, playback and deletion verified.", flush=True)
 

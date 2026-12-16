@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, ensure};
+use rustpbx::media::wav_reader::WavReader;
 use serde::{Deserialize, Serialize};
 use std::{
     io::ErrorKind,
@@ -110,6 +111,14 @@ pub struct Store {
 pub struct Message {
     pub id: Uuid,
     pub received_at: u64,
+    #[serde(flatten)]
+    metadata: MessageMetadata,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct MessageMetadata {
+    caller: Option<String>,
+    duration_seconds: Option<f64>,
 }
 
 impl Store {
@@ -198,25 +207,7 @@ impl Store {
     }
 
     pub async fn save_greeting(&self, mailbox: Mailbox, bytes: &[u8]) -> Result<()> {
-        let destination = self.greeting(mailbox);
-        let staged = destination.with_extension(format!("{}.tmp", Uuid::new_v4()));
-        let result = async {
-            let mut file = fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .open(&staged)
-                .await?;
-            file.write_all(bytes).await?;
-            file.sync_all().await?;
-            fs::rename(&staged, &destination).await?;
-            Ok(())
-        }
-        .await;
-        if result.is_err() {
-            let _ = fs::remove_file(staged).await;
-        }
-        result
+        write_private(&self.greeting(mailbox), bytes).await
     }
 
     pub async fn reset_greeting(&self, mailbox: Mailbox) -> Result<()> {
@@ -236,15 +227,41 @@ impl Store {
         self.root.join(mailbox.key()).join(format!("{id}.wav"))
     }
 
-    pub async fn publish(&self, mailbox: Mailbox, id: Uuid) -> Result<()> {
+    pub async fn publish(
+        &self,
+        mailbox: Mailbox,
+        id: Uuid,
+        caller: Option<String>,
+        duration_seconds: f64,
+    ) -> Result<()> {
         let pending = self.pending(mailbox, id);
         if completed_wav(&pending).await? {
-            fs::rename(pending, self.message(mailbox, id)).await?;
+            let message = self.message(mailbox, id);
+            let sidecar = message.with_extension("json");
+            let metadata = MessageMetadata {
+                caller,
+                duration_seconds: Some(duration_seconds),
+            };
+            // Publish the WAV last so the inbox never sees a half-written
+            // recording. A metadata failure must not discard the audio.
+            if let Err(error) = write_private(&sidecar, &serde_json::to_vec(&metadata)?).await {
+                tracing::warn!(%id, %error, "Could not save voicemail metadata");
+            }
+            if let Err(error) = fs::rename(pending, message).await {
+                let _ = fs::remove_file(sidecar).await;
+                return Err(error.into());
+            }
         } else {
             // Empty or interrupted recordings never appear in the inbox.
             fs::remove_file(pending).await?;
         }
         Ok(())
+    }
+
+    pub async fn delete_message(&self, mailbox: Mailbox, id: Uuid) -> std::io::Result<()> {
+        let message = self.message(mailbox, id);
+        remove_if_present(&message).await?;
+        remove_if_present(&message.with_extension("json")).await
     }
 
     pub async fn messages(&self, mailbox: Mailbox) -> Result<Vec<Message>> {
@@ -262,17 +279,69 @@ impl Store {
             if !entry.file_type().await?.is_file() {
                 continue;
             }
-            let received_at = entry
-                .metadata()
-                .await?
+            let file_metadata = match entry.metadata().await {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
+            let received_at = file_metadata
                 .modified()?
                 .duration_since(UNIX_EPOCH)?
                 .as_secs();
-            result.push(Message { id, received_at });
+            let path = entry.path();
+            let metadata = match fs::read(path.with_extension("json")).await {
+                Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+                Err(_) => None,
+            };
+            let metadata = match metadata {
+                Some(metadata) => metadata,
+                None => MessageMetadata {
+                    caller: None,
+                    duration_seconds: tokio::task::spawn_blocking(move || {
+                        let wav = WavReader::open(path).ok()?;
+                        let rate = wav.spec().sample_rate;
+                        (rate > 0).then(|| f64::from(wav.duration()) / f64::from(rate))
+                    })
+                    .await?,
+                },
+            };
+            result.push(Message {
+                id,
+                received_at,
+                metadata,
+            });
         }
         result.sort_by_key(|message| std::cmp::Reverse(message.received_at));
         Ok(result)
     }
+}
+
+async fn remove_if_present(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path).await {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+async fn write_private(destination: &Path, bytes: &[u8]) -> Result<()> {
+    let staged = destination.with_extension(format!("{}.tmp", Uuid::new_v4()));
+    let result = async {
+        let mut file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&staged)
+            .await?;
+        file.write_all(bytes).await?;
+        file.sync_all().await?;
+        fs::rename(&staged, destination).await?;
+        Ok(())
+    }
+    .await;
+    if result.is_err() {
+        let _ = fs::remove_file(staged).await;
+    }
+    result
 }
 
 async fn completed_wav(path: &Path) -> Result<bool> {
