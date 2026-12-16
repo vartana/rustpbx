@@ -17,6 +17,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -
 COPY --from=pbx-build /tmp/rustpbx /app/rustpbx
 COPY --from=cipher-build /out/rustpbx-cipher /usr/local/bin/rustpbx-cipher
 COPY crates/pilot-voicemail/assets/templates /app/templates/pilot_voicemail
+COPY crates/pilot-voicemail/assets/templates /app/templates/ai_receptionist
 COPY crates/pilot-voicemail/deploy/configure.py /usr/local/lib/pilot-voicemail/configure.py
 COPY --chmod=0755 crates/pilot-voicemail/deploy/start-rustpbx-cipher.sh /usr/local/bin/start-rustpbx-cipher
 COPY --chmod=0755 crates/pilot-voicemail/deploy/start.sh /usr/local/bin/start-pilot-voicemail

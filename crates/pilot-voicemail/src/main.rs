@@ -1,6 +1,7 @@
 mod greeting;
 mod inbox;
 mod message;
+mod receptionist;
 mod silence;
 mod store;
 
@@ -350,5 +351,8 @@ impl DialplanInspector for VoicemailAddon {
 }
 
 fn main() -> Result<()> {
-    rustpbx::builder::main_with_addons(vec![Arc::new(VoicemailAddon::default())])
+    rustpbx::builder::main_with_addons(vec![
+        Arc::new(VoicemailAddon::default()),
+        Arc::new(receptionist::ReceptionistAddon::default()),
+    ])
 }

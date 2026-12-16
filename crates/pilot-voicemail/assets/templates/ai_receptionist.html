@@ -1,0 +1,256 @@
+{% extends "console/layout.html" %}
+{% block title %}AI Receptionist · {{ site_name | default('RustPBX') }}{% endblock %}
+{% block content %}
+<main id="ai-receptionist" data-api="{{ receptionist_api }}" data-base-path="{{ console_base_path }}" class="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
+  <header class="flex flex-wrap items-end justify-between gap-3 border-b border-base-300 pb-5">
+    <div><p class="text-sm font-medium text-primary">Call handling</p><h1 class="text-3xl font-semibold tracking-tight">AI Receptionist</h1><p class="mt-1 text-base-content/70">Set the greeting, knowledge, availability, and approved handoffs for incoming calls.</p></div>
+    <span id="save-status" class="text-sm text-base-content/60" role="status" aria-live="polite"></span>
+  </header>
+  <form id="receptionist-form" class="grid gap-6 lg:grid-cols-3">
+    <section class="card border border-base-300 bg-base-100 shadow-sm lg:col-span-2"><div class="card-body gap-5">
+      <div class="flex items-center justify-between gap-4"><div><h2 class="card-title">Receptionist</h2><p class="text-sm text-base-content/65">Answer calls using the profile below.</p></div><input id="enabled" type="checkbox" class="toggle toggle-primary" aria-label="Enable AI receptionist"></div>
+      <label class="form-control"><span class="label-text font-medium">Greeting</span><textarea id="greeting" class="textarea textarea-bordered min-h-28" maxlength="2000"></textarea></label>
+      <div class="grid gap-3 sm:grid-cols-[1fr_auto]"><label class="form-control"><span class="label-text font-medium">Voice</span><select id="voice-id" class="select select-bordered"><option value="">Choose a voice</option></select></label><button id="preview" class="btn btn-outline self-end" type="button">Preview voice</button></div>
+      <audio id="voice-preview" controls class="w-full" hidden></audio>
+      <label class="form-control"><span class="label-text font-medium">Fallback message</span><textarea id="fallback-message" class="textarea textarea-bordered" maxlength="2000" placeholder="What callers hear if no approved handoff is available."></textarea></label>
+    </div></section>
+    <aside class="card border border-base-300 bg-base-100 shadow-sm"><div class="card-body gap-4"><h2 class="card-title">Hours & location</h2><label class="form-control"><span class="label-text">Timezone</span><input id="timezone" class="input input-bordered" placeholder="America/Phoenix"></label><label class="form-control"><span class="label-text">Business hours</span><textarea id="hours" class="textarea textarea-bordered" placeholder="Mon 09:00-17:00 (one weekday per line)"></textarea></label><label class="form-control"><span class="label-text">Holidays</span><textarea id="holidays" class="textarea textarea-bordered" placeholder="2027-01-01 closed (one date per line)"></textarea></label><label class="form-control"><span class="label-text">Address</span><textarea id="address" class="textarea textarea-bordered" placeholder="Street, city, state, postal code"></textarea></label></div></aside>
+    <section class="card border border-base-300 bg-base-100 shadow-sm lg:col-span-2"><div class="card-body gap-4"><div class="flex flex-wrap items-center justify-between gap-2"><div><h2 class="card-title">Approved handoffs</h2><p class="text-sm text-base-content/65">Only currently listed extensions and queues can be saved.</p></div><button id="add-destination" class="btn btn-sm" type="button">Add handoff</button></div><div id="destinations" class="space-y-3"></div><label class="form-control"><span class="label-text font-medium">Fallback handoff</span><select id="fallback-id" class="select select-bordered"><option value="">No automatic fallback</option></select></label></div></section>
+    <section class="card border border-base-300 bg-base-100 shadow-sm"><div class="card-body gap-3"><h2 class="card-title">Approved Q&A</h2><p class="text-sm text-base-content/65">Add facts the receptionist may answer from.</p><div id="qa" class="space-y-3"></div><button id="add-qa" class="btn btn-sm btn-outline" type="button">Add Q&A</button></div></section>
+    <footer class="lg:col-span-3 flex items-center justify-end gap-3"><p id="error" class="mr-auto text-sm text-error" role="alert" hidden></p><button class="btn btn-primary" type="submit">Save receptionist</button></footer>
+  </form>
+  <template id="destination-template"><fieldset class="rounded-box border border-base-300 p-4"><div class="grid gap-3 md:grid-cols-2"><label class="form-control"><span class="label-text">Label</span><input class="input input-bordered destination-label" required></label><label class="form-control"><span class="label-text">Destination</span><select class="select select-bordered destination-target" required></select></label><label class="form-control"><span class="label-text">Aliases</span><input class="input input-bordered destination-aliases" placeholder="Separate with commas"></label><label class="form-control"><span class="label-text">Notes</span><input class="input input-bordered destination-notes"></label></div><button class="btn btn-ghost btn-sm mt-3 destination-remove" type="button">Remove</button></fieldset></template>
+  <template id="qa-template"><fieldset class="rounded-box border border-base-300 p-3"><label class="form-control"><span class="label-text">Question</span><input class="input input-bordered qa-question"></label><label class="form-control mt-2"><span class="label-text">Answer</span><textarea class="textarea textarea-bordered qa-answer"></textarea></label><button class="btn btn-ghost btn-sm mt-2 qa-remove" type="button">Remove</button></fieldset></template>
+</main>
+{% endblock %}
+{% block scripts %}
+<script>
+;(() => {
+  const root = document.getElementById('ai-receptionist')
+  const $ = (id) => document.getElementById(id)
+  const api = root.dataset.api
+  let model, audioUrl
+  const csrf = () =>
+    document.cookie
+      .split('; ')
+      .find((v) => v.startsWith('csrf_token='))
+      ?.slice(11) || ''
+  const request = async (path = '', options = {}) => {
+    const response = await fetch(api + path, {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      ...options,
+      headers: { 'X-CSRF-Token': csrf(), ...options.headers },
+    })
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}))
+      throw new Error(
+        response.status === 401 || response.status === 403
+          ? 'Your session may have expired.'
+          : body.error || `Request failed (${response.status}).`,
+      )
+    }
+    return response
+  }
+  const text = (tag, value) => {
+    const node = document.createElement(tag)
+    node.textContent = value
+    return node
+  }
+  const error = (message) => {
+    $('error').textContent = message || ''
+    $('error').hidden = !message
+  }
+  const targetOptions = (select) => {
+    select.replaceChildren(text('option', 'Choose a destination'))
+    select.options[0].value = ''
+    for (const [kind, items] of [
+      ['extension', model.destinations.extensions || []],
+      ['queue', model.destinations.queues || []],
+    ])
+      for (const item of items) {
+        const option = text(
+          'option',
+          `${kind === 'extension' ? 'Extension' : 'Queue'} · ${item.name || item.id}`,
+        )
+        option.value = `${kind}:${item.id}`
+        select.append(option)
+      }
+  }
+  const refreshFallbacks = () => {
+    const previous = $('fallback-id').value
+    $('fallback-id').replaceChildren(text('option', 'No automatic fallback'))
+    $('fallback-id').options[0].value = ''
+    for (const row of document.querySelectorAll('#destinations fieldset')) {
+      const label = row.querySelector('.destination-label').value.trim()
+      const id = row.dataset.id
+      if (!id) continue
+      const option = text('option', label || 'Unnamed handoff')
+      option.value = id
+      $('fallback-id').append(option)
+    }
+    $('fallback-id').value = [...$('fallback-id').options].some(
+      (o) => o.value === previous,
+    )
+      ? previous
+      : ''
+  }
+  function addDestination(route = {}) {
+    const row = $('destination-template').content.firstElementChild.cloneNode(
+      true,
+    )
+    row.dataset.id = route.id || crypto.randomUUID()
+    targetOptions(row.querySelector('.destination-target'))
+    row.querySelector('.destination-label').value = route.label || ''
+    row.querySelector('.destination-target').value = route.target
+      ? `${Object.keys(route.target)[0]}:${Object.values(route.target)[0]}`
+      : ''
+    row.querySelector('.destination-aliases').value = (
+      route.aliases || []
+    ).join(', ')
+    row.querySelector('.destination-notes').value = route.notes || ''
+    row.querySelector('.destination-remove').onclick = () => {
+      row.remove()
+      refreshFallbacks()
+    }
+    row.querySelector('.destination-label').oninput = refreshFallbacks
+    $('destinations').append(row)
+  }
+  function addQa(item = {}) {
+    const row = $('qa-template').content.firstElementChild.cloneNode(true)
+    row.querySelector('.qa-question').value = item.question || ''
+    row.querySelector('.qa-answer').value = item.answer || ''
+    row.querySelector('.qa-remove').onclick = () => row.remove()
+    $('qa').append(row)
+  }
+  function setProfile(profile) {
+    $('enabled').checked = !!profile.enabled
+    $('greeting').value = profile.greeting || ''
+    $('voice-id').value = profile.voice_id || ''
+    $('fallback-message').value = profile.fallback_message || ''
+    const hours = profile.hours || {}
+    $('timezone').value = hours.timezone || ''
+    $('hours').value = hours.business || hours.text || ''
+    $('holidays').value = Array.isArray(hours.holidays)
+      ? hours.holidays.join('\n')
+      : hours.holidays || ''
+    $('address').value =
+      typeof profile.address === 'string'
+        ? profile.address
+        : profile.address?.text || ''
+    for (const route of profile.destinations || []) addDestination(route)
+    refreshFallbacks()
+    $('fallback-id').value = profile.fallback_id || ''
+    for (const item of profile.qa || []) addQa(item)
+  }
+  function profile() {
+    const destinations = [
+      ...document.querySelectorAll('#destinations fieldset'),
+    ].map((row) => {
+      const value = row.querySelector('.destination-target').value
+      const separator = value.indexOf(':')
+      const kind = value.slice(0, separator),
+        id = value.slice(separator + 1)
+      return {
+        id: row.dataset.id,
+        target: { [kind]: id },
+        label: row.querySelector('.destination-label').value.trim(),
+        aliases: row
+          .querySelector('.destination-aliases')
+          .value.split(',')
+          .map((x) => x.trim())
+          .filter(Boolean),
+        notes: row.querySelector('.destination-notes').value.trim(),
+      }
+    })
+    const holidays = $('holidays')
+      .value.split('\n')
+      .map((x) => x.trim())
+      .filter(Boolean)
+    const qa = [...document.querySelectorAll('#qa fieldset')]
+      .map((row) => ({
+        question: row.querySelector('.qa-question').value.trim(),
+        answer: row.querySelector('.qa-answer').value.trim(),
+      }))
+      .filter((item) => item.question || item.answer)
+    return {
+      enabled: $('enabled').checked,
+      greeting: $('greeting').value.trim(),
+      voice_id: $('voice-id').value,
+      destinations,
+      fallback_id: $('fallback-id').value,
+      fallback_message: $('fallback-message').value.trim(),
+      hours: {
+        timezone: $('timezone').value.trim(),
+        business: $('hours').value.trim(),
+        holidays,
+      },
+      address: $('address').value.trim(),
+      qa,
+    }
+  }
+  $('add-destination').onclick = () => {
+    addDestination()
+    refreshFallbacks()
+  }
+  $('add-qa').onclick = () => addQa()
+  $('preview').onclick = async () => {
+    error('')
+    const voice = $('voice-id').value,
+      greeting = $('greeting').value.trim()
+    if (!voice || !greeting)
+      return error('Choose a voice and enter a greeting before previewing.')
+    try {
+      const response = await request('/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ voice_id: voice, text: greeting }),
+      })
+      if (audioUrl) URL.revokeObjectURL(audioUrl)
+      audioUrl = URL.createObjectURL(await response.blob())
+      $('voice-preview').src = audioUrl
+      $('voice-preview').hidden = false
+      await $('voice-preview').play()
+    } catch (e) {
+      error(e.message)
+    }
+  }
+  $('receptionist-form').onsubmit = async (event) => {
+    event.preventDefault()
+    error('')
+    const button = event.submitter
+    button.disabled = true
+    $('save-status').textContent = 'Saving…'
+    try {
+      await request('', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(profile()),
+      })
+      $('save-status').textContent = 'Saved.'
+    } catch (e) {
+      error(e.message)
+      $('save-status').textContent = ''
+    } finally {
+      button.disabled = false
+    }
+  }
+  request()
+    .then((response) => response.json())
+    .then((data) => {
+      model = data
+      for (const voice of data.voices || []) {
+        const option = text('option', voice.name || voice.id)
+        option.value = voice.id
+        $('voice-id').append(option)
+      }
+      setProfile(data.profile || {})
+      if (!data.voice_service_available)
+        error(
+          'The local voice service is unavailable. You can still disable the receptionist.',
+        )
+    })
+    .catch((e) => error(e.message))
+})()
+</script>
+{% endblock %}

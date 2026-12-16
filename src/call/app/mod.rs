@@ -199,6 +199,36 @@ pub enum AppAction {
     Sleep(Duration),
 }
 
+/// When installed by an application, dynamic legs in this session can dial
+/// only the exact listed local extensions through their current registrations.
+#[derive(Clone)]
+pub struct LocalAgentTargets(pub std::collections::HashSet<String>);
+
+/// Media leg available to the current application without starting a call
+/// recording. Consumers open a bounded decoded stream only when needed.
+#[derive(Clone)]
+pub struct ApplicationMedia {
+    leg: crate::media::leg::Leg,
+    cancel: tokio_util::sync::CancellationToken,
+}
+
+impl ApplicationMedia {
+    pub(crate) fn new(
+        leg: crate::media::leg::Leg,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Self {
+        Self { leg, cancel }
+    }
+
+    pub fn caller_pcm(&self) -> anyhow::Result<crate::media::app_ingress::LegPcmStream> {
+        self.leg.pcm_stream(self.cancel.clone())
+    }
+
+    pub async fn cancelled(&self) {
+        self.cancel.cancelled().await;
+    }
+}
+
 /// Reason for application exit, passed to [`CallApp::on_exit`].
 #[derive(Debug, Clone)]
 pub enum ExitReason {

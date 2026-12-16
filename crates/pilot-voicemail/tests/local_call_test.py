@@ -68,7 +68,7 @@ def stop(process):
 
 
 class Phone:
-    def __init__(self, run, name, password, use_srtp=True, local_port=None, pattern=None):
+    def __init__(self, run, name, password, use_srtp=True, local_port=None, pattern=None, tone_hz=620):
         self.run = run
         self.name = name
         self.directory = run.root / f"phone-{name}-{secrets.token_hex(3)}"
@@ -78,7 +78,7 @@ class Phone:
         self.tx = self.directory / "sent.wav"
         with wave.open(str(self.tx), "wb") as sound:
             sound.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
-            samples = array.array("h", (int(5500 * math.sin(2 * math.pi * 620 * n / RATE)) for n in range(RATE)))
+            samples = array.array("h", (int(5500 * math.sin(2 * math.pi * tone_hz * n / RATE)) for n in range(RATE)))
             # Each character supplies one second of caller audio.
             for frame in pattern or "T" * 24:
                 sound.writeframes(samples.tobytes() if frame == "T" else bytes(RATE * 2))

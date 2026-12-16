@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""Isolated Baresip/SRTP calls through the PBX with a loopback speech test double."""
+
+import array
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
+import json
+import os
+from pathlib import Path
+import secrets
+import tempfile
+import threading
+import wave
+
+from local_call_test import Lab, Phone, assert_received_tones, greeting_fixture, tone_energy, wait_until
+
+
+UTTERANCES = {
+    460: "connect me to extension 9901",
+    520: "I need help with an invoice",
+    620: "what is your address",
+    680: "what are your business hours",
+    745: "transfer to sip:billing@example.org",
+    805: "connect me to extension 9902",
+}
+
+RESPONSES = {
+    "Hello, how may I direct your call?": 1190,
+    "I can connect you to our operator.": 1320,
+    "123 Main Street": 1535,
+    "Every day, 12:00 AM to 11:59 PM.": 1700,
+}
+
+
+class Speech(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def reply(self, status, body, content_type="application/json"):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def authorized(self):
+        if self.headers.get("Authorization") == "Bearer " + self.server.token:
+            return True
+        self.reply(401, b"{}")
+        return False
+
+    def do_GET(self):
+        if self.authorized():
+            assert self.path == "/voices"
+            self.reply(200, b'[{"id":"test-voice","name":"Lab Voice"}]')
+
+    def do_POST(self):
+        data = self.rfile.read(int(self.headers["Content-Length"]))
+        if not self.authorized():
+            return
+        if self.path == "/synthesize":
+            request = json.loads(data)
+            assert request["voice_id"] == "test-voice"
+            self.reply(200, greeting_fixture(RESPONSES[request["text"]]), "audio/wav")
+            return
+        assert self.path == "/transcribe"
+        if self.server.fail:
+            self.reply(503, b"{}")
+            return
+        with wave.open(io.BytesIO(data), "rb") as wav:
+            assert wav.getnchannels() == 1 and wav.getsampwidth() == 2
+            rate = wav.getframerate()
+            samples = array.array("h", wav.readframes(wav.getnframes()))
+        usable = samples[rate // 10:rate // 2]
+        energies = {tone: tone_energy(usable, rate, tone) for tone in UTTERANCES}
+        tone = max(energies, key=energies.get)
+        assert energies[tone] > 1e9, "transcription request did not contain caller audio"
+        self.reply(200, json.dumps({"text": UTTERANCES[tone]}).encode())
+
+
+def configure(lab, service):
+    text = lab.path.read_text().replace('addons = ["pilot_voicemail"]', 'addons = ["pilot_voicemail", "ai_receptionist"]')
+    text = text.replace("[[proxy.routes]]", '''
+[[proxy.routes]]
+name = "synthetic receptionist"
+app = "ai_receptionist"
+auto_answer = false
+
+[proxy.routes.match]
+"to.user" = "^9888$"
+
+[[proxy.routes]]''', 1)
+    text += f'''
+
+[proxy.queues.billing]
+name = "billing"
+accept_immediately = true
+strategy = {{ mode = "parallel", targets = [{{ uri = "sip:9902@localhost" }}] }}
+
+[addons.ai_receptionist]
+storage_dir = "{lab.root}/receptionist"
+speech_endpoint = "http://127.0.0.1:{service.server_port}"
+'''
+    lab.path.write_text(text)
+
+
+def profile():
+    return {
+        "enabled": True,
+        "greeting": "Hello, how may I direct your call?",
+        "voice_id": "test-voice",
+        "destinations": [
+            {"id": "alex", "label": "Alex", "target": {"extension": "9901"}},
+            {"id": "jo", "label": "Jo", "target": {"extension": "9902"}},
+            {"id": "billing", "label": "Billing", "notes": "invoice balances", "target": {"queue": "billing"}},
+        ],
+        "fallback_id": "alex",
+        "fallback_message": "I can connect you to our operator.",
+        "address": "123 Main Street",
+        "hours": {
+            "timezone": "America/Phoenix",
+            "business": "\n".join(f"{day} 00:00-23:59" for day in ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")),
+        },
+    }
+
+
+def transfer(lab, tone, recipient, fallback=False):
+    caller = Phone(lab, "9910", lab.password, pattern="TTTSS", tone_hz=tone)
+    offset = len(recipient.events())
+    try:
+        caller.dial("9888")
+        wait_until(lambda: "Incoming call from:" in recipient.events(offset), timeout=12, label="approved recipient rings")
+        recipient.command("accept")
+        wait_until(lambda: "Call established" in recipient.events(offset), label="approved leg answers")
+        caller.command("hangup")
+        expected = (1190, 1320) if fallback else (1190,)
+        assert_received_tones(caller, expected)
+    finally:
+        caller.close()
+
+
+def facts(lab, tone, answer_tone):
+    caller = Phone(lab, "9910", lab.password, pattern="TTTSSSSSSSS", tone_hz=tone)
+    try:
+        caller.dial("9888")
+        wait_until(lambda: "session closed" in caller.events(), timeout=17, label="fact reply and bounded silence fallback")
+        assert_received_tones(caller, (1190, answer_tone, 1320))
+    finally:
+        caller.close()
+
+
+def main():
+    service = ThreadingHTTPServer(("127.0.0.1", 0), Speech)
+    service.token = secrets.token_hex(32)
+    service.fail = False
+    os.environ["AI_RECEPTIONIST_SPEECH_TOKEN"] = service.token
+    with tempfile.TemporaryDirectory(prefix="rustpbx-receptionist-") as temp:
+        lab = Lab(Path(temp))
+        threading.Thread(target=service.serve_forever, daemon=True).start()
+        try:
+            configure(lab, service)
+            lab.start(create_admin=True)
+            for ext in ("9901", "9902"):
+                lab.http("/api/extensions", "PUT", {"extension": ext, "display_name": ext})
+            path = "/api/ai-receptionist"
+            assert b"AI Receptionist" in lab.http("/console/ai-receptionist")
+            assert json.loads(lab.http(path))["profile"]["enabled"] is False
+            assert lab.http(path + "/preview", "POST", {"voice_id": "test-voice", "text": profile()["greeting"]})[:4] == b"RIFF"
+            lab.http(path, "PUT", profile(), 204)
+            alex = Phone(lab, "9901", lab.password)
+            transfer(lab, 460, alex)
+            transfer(lab, 805, alex, fallback=True)
+            transfer(lab, 745, alex, fallback=True)
+            service.fail = True
+            transfer(lab, 460, alex, fallback=True)
+            service.fail = False
+            jo = Phone(lab, "9902", lab.password)
+            transfer(lab, 520, jo)
+            alex.close()
+            facts(lab, 620, 1535)
+            facts(lab, 680, 1700)
+            print("Synthetic receptionist calls passed: preview, extension, queue, offline and service fallback, address and hours")
+        except Exception:
+            print(lab.log.read_text(errors="replace")[-12000:])
+            raise
+        finally:
+            lab.close()
+            service.shutdown()
+            service.server_close()
+
+
+if __name__ == "__main__":
+    main()

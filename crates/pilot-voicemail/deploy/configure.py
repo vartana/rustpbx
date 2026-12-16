@@ -11,18 +11,21 @@ import tomllib
 
 CONFIG = Path('/data/config.toml')
 NAME = 'pilot_voicemail'
+RECEPTIONIST = 'ai_receptionist'
 DEFAULTS = {'storage_dir': '/data/pilot-voicemail', 'group_extension': '9899'}
 PROXY = re.compile(r'^\[[ \t]*proxy[ \t]*\][ \t]*(?:#[^\n]*)?\n', re.MULTILINE)
 NEXT_TABLE = re.compile(r'^\s*\[', re.MULTILINE)
 ADDONS = re.compile(r'^([ \t]*addons[ \t]*=[ \t]*)\[[^\]]*\]', re.MULTILINE)
 
 
-def configured_text(text):
+def configured_text(text, receptionist_endpoint=None, disable_receptionist=False):
     current = tomllib.loads(text)
     expected = copy.deepcopy(current)
     proxy = expected['proxy']
     addons = proxy.setdefault('addons', [])
-    add_addon = NAME not in addons
+    desired = [NAME] + ([RECEPTIONIST] if receptionist_endpoint and not disable_receptionist else [])
+    missing = [name for name in desired if name not in addons]
+    remove_receptionist = disable_receptionist and RECEPTIONIST in addons
     options = expected.setdefault('addons', {})
     add_options = NAME not in options
     if add_options:
@@ -35,8 +38,10 @@ def configured_text(text):
     next_header = NEXT_TABLE.search(after_proxy)
     stop = header.end() + next_header.start() if next_header else len(text)
     table = text[header.end():stop]
-    if add_addon:
-        addons.append(NAME)
+    if missing or remove_receptionist:
+        if remove_receptionist:
+            addons[:] = [name for name in addons if name != RECEPTIONIST]
+        addons.extend(missing)
         if 'addons' in current['proxy']:
             table, count = ADDONS.subn(lambda found: found[1] + json.dumps(addons), table, count=1)
             if count != 1:
@@ -56,6 +61,14 @@ def configured_text(text):
         text = text.rstrip('\n') + '\n\n[addons.pilot_voicemail]\n'
         for key, value in DEFAULTS.items():
             text += f'{key} = {json.dumps(value)}\n'
+    if receptionist_endpoint and not disable_receptionist and RECEPTIONIST not in options:
+        options[RECEPTIONIST] = {
+            'storage_dir': '/data/ai-receptionist',
+            'speech_endpoint': receptionist_endpoint,
+        }
+        text = text.rstrip('\n') + '\n\n[addons.ai_receptionist]\n'
+        for key, value in options[RECEPTIONIST].items():
+            text += f'{key} = {json.dumps(value)}\n'
     if tomllib.loads(text) != expected:
         raise ValueError('configuration validation failed')
     return text
@@ -63,7 +76,11 @@ def configured_text(text):
 
 def main():
     current = CONFIG.read_text()
-    updated = configured_text(current)
+    updated = configured_text(
+        current,
+        os.environ.get('AI_RECEPTIONIST_SPEECH_ENDPOINT'),
+        os.environ.get('AI_RECEPTIONIST_DISABLED') == '1',
+    )
     if updated == current:
         return
     with tempfile.NamedTemporaryFile(dir=CONFIG.parent, prefix='.pilot-voicemail-',

@@ -1,0 +1,30 @@
+# AI Receptionist on CapRover
+
+The existing RustPBX image includes the add-on. A private speech adapter runs Parakeet TDT v3 INT8 on CPU and calls a second private app running the official Linux/amd64 Voice Studio backend for text-to-speech. RustPBX classifies the transcript against the published profile, validates each destination, and reuses its queue dialing machinery. All inference runs on the CapRover host. Extensions and static queues with explicit local members are eligible. The receptionist applies its own approved fallback, so queue redirects, callback settings, and dynamic skill groups cannot send the caller outside its policy.
+
+## Prepare on the target after rollout approval
+
+1. Verify the `hostinger-1` profile, host architecture and current CPU, free memory, and free storage. Measure PBX call quality and load before staging the model services. The pinned Voice Studio image is Linux/amd64 and occupies about 11.6 GB before voice models. Start with one speech session and two Parakeet threads. Set container resource limits using the measured spare capacity. Disable the receptionist if the pilot would compete with live RTP.
+2. Create private apps `voice-studio` and `rustpbx-speech`. Enable **Do not expose as web app**, with zero published ports. Deploy `voice-studio` from the digest pinned in `compose.yaml`, with a persistent `/app/omnivoice_data` volume. Set `OMNIVOICE_API_KEY` to a new secret and `OMNIVOICE_ANALYTICS_DISABLED=1`. Select a Voice Studio engine approved for the intended use and provision its model and saved voices. Upstream marks the default OmniVoice weights noncommercial. Choose an engine and saved voice cleared for the intended use in Voice Studio’s Model Catalogue. Provision them through a private administrative connection to Voice Studio. If one is unavailable, arrange a temporary, operator-approved HTTPS administration route with HTTP Basic auth and the Voice Studio admin key, then remove that route (and disable web exposure) before connecting RustPBX. Never prefill or bypass the engine’s licence acceptance.
+3. Deploy the adapter from this directory using its `captain-definition`. Set `VOICESTUDIO_URL=http://srv-captain--voice-studio:3900`, `VOICESTUDIO_API_KEY` to the same Voice Studio key, and `RECEPTIONIST_BEARER_TOKEN` to a different random value of at least 32 characters. Set `VOICESTUDIO_ENGINE` only when you need to override Voice Studio’s default engine. Set container HTTP port `8080` and one replica. The image contains a pinned Parakeet INT8 export and executes offline. `GET /health` is liveness and reports whether the recognizer has loaded. Warm it with a synthetic utterance before measuring latency. From the private network, send one authenticated synthetic WAV to `POST /transcribe` and one approved greeting to `POST /synthesize`. Confirm authenticated `GET /ready` reports all three checks successful.
+4. Configure `AI_RECEPTIONIST_SPEECH_ENDPOINT=http://srv-captain--rustpbx-speech:8080` and `AI_RECEPTIONIST_SPEECH_TOKEN` on the isolated PBX app first. The startup helper adds the add-on to RustPBX using `/data/ai-receptionist`. The receptionist starts disabled. Use a fresh private database, isolated SIP/RTP ports and a test extension. For self-contained local builds, add `ai_receptionist` to `[proxy].addons`, and set `storage_dir` and `speech_endpoint` under `[addons.ai_receptionist]` in the lab TOML.
+5. In the RustPBX console, create and preview the greeting, select internal handoffs, and publish the profile. Test with a newly created lab route whose application is `ai_receptionist`; use `auto_answer = false`, anchored media, and no carrier trunk. The UI accepts an IANA time zone such as `America/Phoenix`, one range per line such as `Mon 09:00-17:00`, and exceptions such as `2027-01-01 closed` or `2027-01-02 10:00-14:00`. Separate multiple same-day ranges with commas.
+6. Measure speech-end-to-response latency and p95 at the planned concurrent call count, and compare RTP quality and host utilization during and after the test. Verify model turnover, fallback audio on a speech service failure, and all approved destinations. Keep the pilot DID and the existing route untouched until the owner approves the production change.
+
+## Rollback
+
+Stop assigning new calls to the receptionist in the routing console first. Disable its published profile, then allow any in-flight calls to finish. Set `AI_RECEPTIONIST_DISABLED=1` for a startup-level disable while preserving the saved profile. If application rollback is needed, restore the previous CapRover image and explicitly restore the prior environment and route configuration. Keep the existing PBX database, `/data` and `/cipher-key` mounts, TLS and SIP/RTP publications. The two private speech apps can be stopped independently without deleting their data.
+
+## Local verification
+
+From the repository root:
+
+```sh
+cargo test --locked -p pilot-voicemail
+cargo build --locked -p pilot-voicemail
+python3 crates/pilot-voicemail/tests/receptionist_call_test.py
+python3 crates/pilot-voicemail/tests/local_call_test.py
+VOICEMAIL_TEST_SILENCE=1 python3 crates/pilot-voicemail/tests/local_call_test.py
+```
+
+From this directory, run `python -m pytest -q tests` with the Python requirements installed. The local Compose file runs the speech adapter on loopback and the official Voice Studio image on a private container network. Set the two secrets in `.env` and use `docker compose up --build`. The adapter accepts authenticated requests at `GET /voices`, `POST /synthesize` (JSON with `voice_id` and `text`) and `POST /transcribe` (raw mono PCM WAV). It bounds the audio body and holds utterances in memory. Only published response text reaches Voice Studio, and the adapter deletes generated history items identified by the backend. The SIP tests use a deterministic speech test double. For real inference, send a synthetic utterance through the adapter with Voice Studio ready, and record latency and tested capacity separately.

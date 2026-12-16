@@ -9421,7 +9421,8 @@ if self.meta.transferred
                         // (monitor "how long in IVR").
                         self.session_ext_set("ivr_entered_at", chrono::Utc::now().to_rfc3339());
                     }
-                                if let Err(e) = self
+                    self.refresh_application_media();
+                    if let Err(e) = self
                         .app_runtime
                         .start_app(app_name, app_params.clone(), *auto_answer)
                         .await
@@ -11679,6 +11680,9 @@ if self.meta.transferred
         }
 
         // PCM taps need the committed caller profile, not the provisional offer.
+        if self.meta.app_name.is_some() || self.app_runtime.is_running() {
+            self.refresh_application_media();
+        }
         self.arm_inband_dtmf_on_legs();
         self.maybe_autostart_live_quality(crate::call::quality::QualityStartWhen::Accepted).await;
 
@@ -16976,6 +16980,27 @@ impl SipSession {
     /// customer-anchored transfer can substitute its own queue/application-
     /// aware resolution while sharing the dial body.
     async fn resolve_add_leg_location(&mut self, target: &str) -> Result<crate::call::Location> {
+        use crate::call::app::LocalAgentTargets;
+        let local_only = {
+            let extensions = self.extensions.read();
+            extensions.get::<LocalAgentTargets>().map(|allowed| {
+                target.strip_prefix("sip:")
+                    .and_then(|value| value.strip_suffix("@localhost"))
+                    .filter(|extension| allowed.0.contains(*extension))
+            })
+        };
+        if let Some(extension) = local_only {
+            let extension = extension.ok_or_else(|| anyhow!("Agent leg is outside the application allowlist"))?;
+            let user = self.server.user_backend.get_user(extension, Some("localhost"), None).await?;
+            if !user.is_some_and(|user| user.id != 0 && user.enabled) {
+                return Err(anyhow!("Local extension is unavailable"));
+            }
+            let uri = parse_dial_target(target).map_err(|_| anyhow!("Invalid local extension"))?;
+            return self.server.locator.lookup(&uri).await?.into_iter()
+                .find(|location| location.outbound_trunk.is_none())
+                .ok_or_else(|| anyhow!("Local extension has no active registration"));
+        }
+
         // Normalize bare-user targets ("1002") with the selected realm —
         // same normalization the blind-transfer B-leg dial uses — so the
         // locator can match the registered AOR (user@realm). A hostless
