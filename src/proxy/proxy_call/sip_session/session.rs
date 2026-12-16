@@ -2343,6 +2343,22 @@ impl SipSession {
             .get_or_create_server_invite(tx, state_tx, None, local_contact.clone())
             .map_err(|e| anyhow!("Failed to create server dialog: {}", e))?;
 
+        // On a record-routed trunk the connection's transport applies to the
+        // first proxy hop. Keep the far-end Contact intact so that proxy can
+        // forward BYE and other in-dialog requests using its own transport.
+        if context.cookie.get_extension::<TrunkContext>().is_some()
+            && tx
+                .connection
+                .as_ref()
+                .is_some_and(|connection| connection.is_reliable())
+            && !tx.original.record_route_headers().is_empty()
+            && let Ok(contacts) = tx.original.typed_contact_headers()
+            && let Some(contact) = contacts.into_iter().next()
+        {
+            Dialog::Invite(server_dialog.clone())
+                .set_remote_target(contact.uri, tx.original.contact_header().ok().cloned());
+        }
+
         let initial_plan = Self::initial_plan(&server, &context);
         let use_media_proxy = Self::check_media_proxy(&context, &initial_plan.media.proxy_mode);
 
