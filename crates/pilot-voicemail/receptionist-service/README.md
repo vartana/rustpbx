@@ -2,7 +2,25 @@
 
 The existing RustPBX image includes the add-on. A private speech adapter runs Parakeet TDT v3 INT8 on CPU and calls a second private app running the official Linux/amd64 Voice Studio backend for text-to-speech. RustPBX classifies the transcript against the published profile, validates each destination, and reuses its queue dialing machinery. All inference runs on the CapRover host. Extensions and static queues with explicit local members are eligible. The receptionist applies its own approved fallback, so queue redirects, callback settings, and dynamic skill groups cannot send the caller outside its policy.
 
-## Prepare on the target after rollout approval
+## Private staging on CapRover
+
+Build both speech apps from this directory as the archive root. Use
+`./captain-definition.voicestudio` as the Voice Studio app's Captain Definition
+path and `./captain-definition` for the Parakeet adapter. Use the repository root
+and its own `./captain-definition` for the isolated PBX app. The packages contain
+source and build metadata. Set service keys in CapRover environment variables.
+
+Create deployment archives from a committed revision without including local
+credentials or build outputs:
+
+```sh
+git archive --format=tar --output=/tmp/rustpbx-speech-staging.tar \
+  HEAD:crates/pilot-voicemail/receptionist-service
+git archive --format=tar --output=/tmp/rustpbx-pbx-staging.tar HEAD
+```
+
+Use the speech archive for both private speech apps. Use the PBX archive only
+for the isolated staging PBX. Production rollout stays gated separately.
 
 1. Verify the `hostinger-1` profile, host architecture and current CPU, free memory, and free storage. Measure PBX call quality and load before staging the model services. The pinned Voice Studio image is Linux/amd64 and occupies about 11.6 GB before voice models. Start with one speech session and two Parakeet threads. Set container resource limits using the measured spare capacity. Disable the receptionist if the pilot would compete with live RTP.
 2. Create private apps `voice-studio` and `rustpbx-speech`. Enable **Do not expose as web app**, with zero published ports. Build `voice-studio` from `Dockerfile.voicestudio`, which pins the official Voice Studio image and PocketTTS SDK, with a persistent `/app/omnivoice_data` volume. Set `OMNIVOICE_API_KEY` to a new secret and `OMNIVOICE_ANALYTICS_DISABLED=1`. Select a Voice Studio engine approved for the intended use and provision its model and saved voices. Upstream marks the default OmniVoice weights noncommercial. The prepared CPU engine is PocketTTS. Review its model terms in the Voice Studio Model Catalogue and separately request access on the [Kyutai PocketTTS model page](https://huggingface.co/kyutai/pocket-tts). After access is approved, enter a read token for the gated model directly in Voice Studio’s Settings → Credentials. Select a saved voice cleared for the intended use. Provision them through a private administrative connection to Voice Studio. If one is unavailable, arrange a temporary, operator-approved HTTPS administration route with HTTP Basic auth and the Voice Studio admin key, then remove that route (and disable web exposure) before connecting RustPBX. Never prefill or bypass the engine’s licence acceptance.
