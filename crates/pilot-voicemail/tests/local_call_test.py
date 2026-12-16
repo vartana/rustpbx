@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import re
+import runpy
 import secrets
 import shutil
 import socket
@@ -349,29 +350,32 @@ allow_registration = false
         assert tone_energy(segment, rate, 620) > max(tone_energy(segment, rate, 880) * 5, 1e9), (
             f"{mailbox}: the caller's tone was not captured"
         )
-        def closed_capture():
-            # Baresip logs call closure before the audio thread finalizes the
-            # WAV header. Read a complete snapshot before checking the beep.
-            data = caller.rx.read_bytes()
-            if len(data) > 44 and int.from_bytes(data[4:8], "little") + 8 == len(data):
-                return data
-            return None
-
-        capture = wait_until(closed_capture, timeout=4, label=f"{mailbox} caller audio finalization")
-        with wave.open(io.BytesIO(capture), "rb") as sound:
-            receive_rate = sound.getframerate()
-            received = array.array("h", sound.readframes(sound.getnframes()))
-        width = receive_rate // 10
-        for tone in (1000, greeting_tone) if greeting_tone else (1000,):
-            blocks = (received[i:i + width] for i in range(0, len(received) - width, width // 2))
-            assert any(tone_energy(block, receive_rate, tone) > max(0.4 * width * sum(v * v for v in block), 1e10)
-                       for block in blocks), f"{mailbox}: the caller did not receive the {tone} Hz tone"
+        assert_received_tones(caller, (1000, greeting_tone) if greeting_tone else (1000,))
         print(f"{mailbox}: recorded caller audio after {elapsed:.1f}s in the right inbox", flush=True)
         return message_id
 
     def message_after(self, key, initial):
         new = self.inbox()[key]["messages"]
         return new[0]["id"] if len(new) == len(initial[key]["messages"]) + 1 else None
+
+
+def assert_received_tones(caller, tones):
+    def closed_capture():
+        # The client logs call closure before its audio thread finalizes the WAV.
+        data = caller.rx.read_bytes()
+        if len(data) > 44 and int.from_bytes(data[4:8], "little") + 8 == len(data):
+            return data
+        return None
+
+    capture = wait_until(closed_capture, timeout=4, label="caller audio finalization")
+    with wave.open(io.BytesIO(capture), "rb") as sound:
+        rate = sound.getframerate()
+        samples = array.array("h", sound.readframes(sound.getnframes()))
+    width = rate // 10
+    for tone in tones:
+        blocks = (samples[i:i + width] for i in range(0, len(samples) - width, width // 2))
+        assert any(tone_energy(block, rate, tone) > max(0.4 * width * sum(v * v for v in block), 1e10)
+                   for block in blocks), f"Caller did not receive the {tone} Hz tone"
 
 
 def greeting_fixture(tone):
@@ -384,6 +388,15 @@ def greeting_fixture(tone):
 
 
 def exercise(lab):
+    configure = runpy.run_path(str(REPO / "crates/pilot-voicemail/deploy/configure.py"))
+    text = lab.path.read_text().replace(
+        "[proxy.locator]",
+        '[[proxy.user_backends]]\ntype = "extension"\nttl = 0\n\n[proxy.locator]',
+    )
+    text += f'\n[recording]\npath = "{lab.root}/recordings"\nsamplerate = 8000\n'
+    text = configure["configured_text"](text)
+    assert configure["configured_text"](text) == text
+    lab.path.write_text(text)
     lab.start(create_admin=True)
     assert set(lab.inbox()) == {"9901", "9902", "group"}
     lab.http("/api/pilot-voicemail", expected=401, anonymous=True)
@@ -497,6 +510,18 @@ def exercise(lab):
     assert lab.http(default_path) == replacement
     external = Phone(lab, "4155550199", None, local_port=lab.carrier_port)
     lab.deposit(external, "14155550197", "9901", max_delay=3, greeting_tone=490)
+
+    # Create an extension through the normal console API after startup.
+    lab.http("/api/extensions", "PUT", {"extension": "9911", "voicemail_disabled": False})
+    new_caller = Phone(lab, "9910", lab.password)
+    offset = len(new_caller.events())
+    new_caller.dial("9911")
+    wait_until(lambda: "Call established" in new_caller.events(offset), label="new extension voicemail answers")
+    time.sleep(3)
+    new_caller.command("sndcode", "#")
+    wait_until(lambda: "session closed" in new_caller.events(offset), label="new extension voicemail disconnects")
+    assert_received_tones(new_caller, (490, 1000))
+    print("A newly created extension played the saved PBX-wide greeting and beep.", flush=True)
     print("Settings and recordings survived restart. Auth, CSRF, playback and deletion verified.", flush=True)
 
 
