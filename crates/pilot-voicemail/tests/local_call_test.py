@@ -337,7 +337,16 @@ allow_registration = false
         assert tone_energy(segment, rate, 620) > max(tone_energy(segment, rate, 880) * 5, 1e9), (
             f"{mailbox}: the caller's tone was not captured"
         )
-        with wave.open(str(caller.rx), "rb") as sound:
+        def closed_capture():
+            # Baresip logs call closure before the audio thread finalizes the
+            # WAV header. Read a complete snapshot before checking the beep.
+            data = caller.rx.read_bytes()
+            if len(data) > 44 and int.from_bytes(data[4:8], "little") + 8 == len(data):
+                return data
+            return None
+
+        capture = wait_until(closed_capture, timeout=4, label=f"{mailbox} caller audio finalization")
+        with wave.open(io.BytesIO(capture), "rb") as sound:
             receive_rate = sound.getframerate()
             received = array.array("h", sound.readframes(sound.getnframes()))
         width = receive_rate // 10
