@@ -68,7 +68,8 @@ def stop(process):
 
 
 class Phone:
-    def __init__(self, run, name, password, use_srtp=True, local_port=None, pattern=None, tone_hz=620):
+    def __init__(self, run, name, password, use_srtp=True, local_port=None, pattern=None, tone_hz=620,
+                 audio_wav=None):
         self.run = run
         self.name = name
         self.directory = run.root / f"phone-{name}-{secrets.token_hex(3)}"
@@ -76,12 +77,21 @@ class Phone:
         self.log = self.directory / "events.log"
         self.rx = self.directory / "received.wav"
         self.tx = self.directory / "sent.wav"
-        with wave.open(str(self.tx), "wb") as sound:
-            sound.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
-            samples = array.array("h", (int(5500 * math.sin(2 * math.pi * tone_hz * n / RATE)) for n in range(RATE)))
-            # Each character supplies one second of caller audio.
-            for frame in pattern or "T" * 24:
-                sound.writeframes(samples.tobytes() if frame == "T" else bytes(RATE * 2))
+        if audio_wav is not None:
+            # Real STT tests pass a complete narrowband WAV; the tone fixture
+            # remains the default for every existing local call test.
+            with wave.open(io.BytesIO(audio_wav), "rb") as sound:
+                assert (sound.getnchannels(), sound.getsampwidth(), sound.getframerate()) == (1, 2, RATE), (
+                    "caller speech must be 8 kHz mono 16-bit WAV"
+                )
+            self.tx.write_bytes(audio_wav)
+        else:
+            with wave.open(str(self.tx), "wb") as sound:
+                sound.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
+                samples = array.array("h", (int(5500 * math.sin(2 * math.pi * tone_hz * n / RATE)) for n in range(RATE)))
+                # Each character supplies one second of caller audio.
+                for frame in pattern or "T" * 24:
+                    sound.writeframes(samples.tobytes() if frame == "T" else bytes(RATE * 2))
         self.controls = port(socket.SOCK_STREAM)
         listen = local_port or port(socket.SOCK_DGRAM, run.sip_host)
         account = f"<sip:{name}@{run.sip_host}:{run.sip_port};transport=udp>;answermode=manual;audio_codecs=PCMU/8000/1"
@@ -387,6 +397,35 @@ def greeting_fixture(tone):
         samples = array.array("h", (round(5000 * math.sin(2 * math.pi * tone * i / RATE)) for i in range(RATE)))
         sound.writeframes(samples.tobytes())
     return output.getvalue()
+
+
+def narrowband_speech(text, lead_silence=1.75):
+    """Return 8 kHz mono PCM speech, deliberately delayed past the greeting.
+
+    This is intentionally local-only: macOS `say` makes the normal developer
+    path deterministic enough for the SIP harness, while espeak is a useful
+    fallback on non-macOS development machines. ffmpeg owns the resampling and
+    silence concatenation so Baresip receives the exact wire-friendly format.
+    """
+    assert 1.5 <= lead_silence <= 2, "speech must leave 1.5-2 seconds for the greeting"
+    assert shutil.which("ffmpeg"), "Real Parakeet mode requires ffmpeg"
+    with tempfile.TemporaryDirectory(prefix="pilot-voicemail-speech-") as temp:
+        temp = Path(temp)
+        source = temp / "speech.aiff"
+        if shutil.which("say"):
+            subprocess.run(["say", "-o", str(source), text], check=True, capture_output=True)
+        elif shutil.which("espeak"):
+            source = temp / "speech.wav"
+            subprocess.run(["espeak", "-w", str(source), text], check=True, capture_output=True)
+        else:
+            raise AssertionError("Real Parakeet mode requires macOS say or espeak")
+        output = temp / "caller.wav"
+        subprocess.run([
+            "ffmpeg", "-y", "-f", "lavfi", "-t", str(lead_silence), "-i", "anullsrc=r=8000:cl=mono",
+            "-i", str(source), "-filter_complex", "[0:a][1:a]concat=n=2:v=0:a=1", "-ar", str(RATE),
+            "-ac", "1", "-c:a", "pcm_s16le", str(output),
+        ], check=True, capture_output=True)
+        return output.read_bytes()
 
 
 def silence_calls(lab):

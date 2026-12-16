@@ -10,9 +10,12 @@ from pathlib import Path
 import secrets
 import tempfile
 import threading
+import urllib.error
+import urllib.parse
+import urllib.request
 import wave
 
-from local_call_test import Lab, Phone, assert_received_tones, greeting_fixture, tone_energy, wait_until
+from local_call_test import Lab, Phone, assert_received_tones, greeting_fixture, narrowband_speech, tone_energy, wait_until
 
 
 UTTERANCES = {
@@ -66,6 +69,19 @@ class Speech(BaseHTTPRequestHandler):
         assert self.path == "/transcribe"
         if self.server.fail:
             self.reply(503, b"{}")
+            return
+        if self.server.parakeet_url:
+            request = urllib.request.Request(
+                self.server.parakeet_url, data=data,
+                headers={"Content-Type": "audio/wav", **self.server.parakeet_headers}, method="POST",
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=self.server.parakeet_timeout) as response:
+                    self.reply(response.status, response.read(), response.headers.get_content_type())
+            except urllib.error.HTTPError as error:
+                self.reply(error.code, error.read(), error.headers.get_content_type())
+            except urllib.error.URLError:
+                self.reply(503, b"{}")
             return
         with wave.open(io.BytesIO(data), "rb") as wav:
             assert wav.getnchannels() == 1 and wav.getsampwidth() == 2
@@ -124,8 +140,8 @@ def profile():
     }
 
 
-def transfer(lab, tone, recipient, fallback=False):
-    caller = Phone(lab, "9910", lab.password, pattern="TTTSS", tone_hz=tone)
+def transfer(lab, tone, recipient, fallback=False, speech=None):
+    caller = Phone(lab, "9910", lab.password, pattern="TTTSS", tone_hz=tone, audio_wav=speech)
     offset = len(recipient.events())
     try:
         caller.dial("9888")
@@ -153,6 +169,17 @@ def main():
     service = ThreadingHTTPServer(("127.0.0.1", 0), Speech)
     service.token = secrets.token_hex(32)
     service.fail = False
+    service.parakeet_url = os.getenv("PARAKEET_HTTP_URL")
+    if service.parakeet_url:
+        endpoint = urllib.parse.urlsplit(service.parakeet_url)
+        assert endpoint.scheme == "http" and endpoint.hostname == "127.0.0.1" and endpoint.path == "/transcribe", (
+            "Real Parakeet mode requires the local loopback /transcribe endpoint"
+        )
+    service.parakeet_timeout = float(os.getenv("PARAKEET_HTTP_TIMEOUT", "15"))
+    authorization = os.getenv("PARAKEET_HTTP_AUTH")
+    token = os.getenv("PARAKEET_HTTP_TOKEN")
+    assert not (authorization and token), "Set only PARAKEET_HTTP_AUTH or PARAKEET_HTTP_TOKEN"
+    service.parakeet_headers = {"Authorization": authorization or f"Bearer {token}"} if (authorization or token) else {}
     os.environ["AI_RECEPTIONIST_SPEECH_TOKEN"] = service.token
     with tempfile.TemporaryDirectory(prefix="rustpbx-receptionist-") as temp:
         lab = Lab(Path(temp))
@@ -168,14 +195,27 @@ def main():
             assert lab.http(path + "/preview", "POST", {"voice_id": "test-voice", "text": profile()["greeting"]})[:4] == b"RIFF"
             lab.http(path, "PUT", profile(), 204)
             alex = Phone(lab, "9901", lab.password)
-            transfer(lab, 460, alex)
+            if service.parakeet_url:
+                # The loopback service still supplies deterministic TTS; only
+                # /transcribe is proxied to the caller's local Parakeet HTTP endpoint.
+                transfer(lab, 460, alex, speech=narrowband_speech(UTTERANCES[460]))
+                jo = Phone(lab, "9902", lab.password)
+                transfer(lab, 520, jo, speech=narrowband_speech(UTTERANCES[520]))
+                jo.close()
+                print("Real Parakeet HTTP calls passed: extension 9901 and billing queue to 9902", flush=True)
+                alex.close()
+                return
+            else:
+                transfer(lab, 460, alex)
             transfer(lab, 805, alex, fallback=True)
             transfer(lab, 745, alex, fallback=True)
             service.fail = True
             transfer(lab, 460, alex, fallback=True)
             service.fail = False
-            jo = Phone(lab, "9902", lab.password)
-            transfer(lab, 520, jo)
+            if not service.parakeet_url:
+                jo = Phone(lab, "9902", lab.password)
+                transfer(lab, 520, jo)
+                jo.close()
             alex.close()
             facts(lab, 620, 1535)
             facts(lab, 680, 1700)

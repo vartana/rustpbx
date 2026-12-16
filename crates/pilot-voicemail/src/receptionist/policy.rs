@@ -240,7 +240,7 @@ impl Profile {
         if !self.enabled
             || tokens.is_empty()
             || transcript.contains('@')
-            || transcript.contains("sip:")
+            || has(&tokens, "sip")
         {
             return Decision::Fallback;
         }
@@ -445,6 +445,10 @@ mod tests {
         );
         assert_eq!(
             profile.decide("transfer to sip:billing@example.com", now, false),
+            Decision::Fallback
+        );
+        assert_eq!(
+            profile.decide("transfer to SIP billing at example dot com", now, false),
             Decision::Fallback
         );
         assert_eq!(

@@ -28,3 +28,22 @@ VOICEMAIL_TEST_SILENCE=1 python3 crates/pilot-voicemail/tests/local_call_test.py
 ```
 
 From this directory, run `python -m pytest -q tests` with the Python requirements installed. The local Compose file runs the speech adapter on loopback and the official Voice Studio image on a private container network. Set the two secrets in `.env` and use `docker compose up --build`. The adapter accepts authenticated requests at `GET /voices`, `POST /synthesize` (JSON with `voice_id` and `text`) and `POST /transcribe` (raw mono PCM WAV). It bounds the audio body and holds utterances in memory. Only published response text reaches Voice Studio, and the adapter deletes generated history items identified by the backend. The SIP tests use a deterministic speech test double. For real inference, send a synthetic utterance through the adapter with Voice Studio ready, and record latency and tested capacity separately.
+
+To test real Parakeet before installing a Voice Studio model, run the same
+receptionist SIP harness with `PARAKEET_HTTP_URL=http://127.0.0.1:8080/transcribe`
+and provide the adapter bearer secret through `PARAKEET_HTTP_TOKEN`. This mode
+uses macOS `say` or `espeak` plus FFmpeg for 8 kHz speech. It checks an extension
+transfer and a Billing queue transfer with real Parakeet and deterministic
+greeting playback.
+
+### Verified local baseline
+
+With the local Linux Parakeet container capped at 2 CPU cores and 2 GiB,
+seven 8 kHz µ-law test phrases returned the expected extension, name, or
+request keywords. Warmed HTTP transcription took 89 ms median and 176 ms p95
+(nearest-rank, seven samples). Four pairs of overlapping requests each produced
+one successful transcript and one HTTP 503. The adapter used approximately
+946 MiB after the benchmark. The two real-Parakeet SIP scenarios both rang their
+approved destination. The greeting and other TTS in those SIP scenarios came
+from the test double. These results are local transcription measurements, not
+CapRover capacity or speech-to-first-audible-response measurements.
