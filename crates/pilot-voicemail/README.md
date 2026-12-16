@@ -7,6 +7,17 @@ messages. Each mailbox also has its own greeting. Upload up to 60 seconds of
 audio, preview it, or restore the default greeting. Mailboxes start enabled at four rings. Each ring represents about
 six seconds of waiting. Busy or unregistered phones are skipped. The enabled
 mailbox answers immediately when every destination is unavailable.
+After answering, the PBX sends 600 ms of silent audio before the greeting so
+phones can switch from ringback to received audio. This applies to both
+shared and custom greetings. Preview audio and stored files are unchanged.
+Recording starts only when playback of the greeting and beep finishes.
+
+After the beep, eight seconds without caller audio ends the call without
+saving an empty message. Once caller audio qualifies, five seconds of
+silence ends the call and saves the message. The 120-second limit still
+applies. Only incoming audio counts. The detector looks for 60 ms of audio
+above about −48 dBFS, allowing gaps up to 180 ms. Sustained background
+noise can count as speech, and very quiet speech can be missed.
 
 The group extension defaults to 9899 in the CapRover image. Set
 `group_extension` to an unused short extension when installing separately.
@@ -22,6 +33,7 @@ cargo build --locked -p pilot-voicemail
 python3 crates/pilot-voicemail/tests/local_call_test.py
 ```
 
+Set `VOICEMAIL_TEST_SILENCE=1` to run the silent and paused caller tests separately.
 Set `BARESIP_MODULES` and `BARESIP_AUDIO` for non-Homebrew installations.
 Set `VOICEMAIL_TEST_DATABASE_LOCATOR=1` to test the SQLite registration
 backend. The test uses a private address on the same machine and a loopback

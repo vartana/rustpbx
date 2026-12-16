@@ -62,24 +62,26 @@ impl SipSession {
     ) -> Result<()> {
         // Parent directory creation is handled lazily on NotFound inside CodecWavWriter::create.
         let video = self.video_recording_config(&profile, policy);
+        let mut wav = crate::media::media_recorder::FileRecorder::new(
+            self.recorder_option(path.clone()), profile, channels, mono_caller_only,
+        );
+        if mono_caller_only && channels == 1 {
+            use crate::media::recorder::CallerPcm;
+            let mut extensions = self.extensions.write();
+            if extensions.get::<CallerPcm>().is_some_and(|tap| tap.path == path)
+                && let Some(tap) = extensions.remove::<CallerPcm>()
+            {
+                wav = wav.with_caller_pcm(tap);
+            }
+        }
         let recorder: Box<dyn crate::media::media_recorder::MediaRecorder> = match video {
-            None => Box::new(crate::media::media_recorder::FileRecorder::new(
-                self.recorder_option(path),
-                profile,
-                channels,
-                mono_caller_only,
-            )),
+            None => Box::new(wav),
             Some(_) => {
                 let base_path = std::path::Path::new(&path)
                     .with_extension("")
                     .display()
                     .to_string();
-                let wav = Box::new(crate::media::media_recorder::FileRecorder::new(
-                    self.recorder_option(path),
-                    profile,
-                    channels,
-                    mono_caller_only,
-                ));
+                let wav = Box::new(wav);
                 let mp4 = Box::new(crate::media::video_recorder::Mp4Recorder::new(
                     crate::media::video_recorder::Mp4RecorderOptions {
                         base_path,

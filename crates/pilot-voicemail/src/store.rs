@@ -139,6 +139,11 @@ impl Store {
                 "voicemail directory cannot be a symlink"
             );
         }
+        write_private(
+            &root.join("greeting-lead-in.wav"),
+            &crate::greeting::lead_in()?,
+        )
+        .await?;
         let settings = match fs::read(root.join("settings.json")).await {
             Ok(data) => {
                 serde_json::from_slice::<SettingsFile>(&data).context("read voicemail settings")?
@@ -194,6 +199,10 @@ impl Store {
         result?;
         *current = updated;
         Ok(())
+    }
+
+    pub fn lead_in(&self) -> PathBuf {
+        self.root.join("greeting-lead-in.wav")
     }
 
     pub fn greeting(&self, mailbox: Mailbox) -> PathBuf {

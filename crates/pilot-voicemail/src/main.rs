@@ -1,6 +1,7 @@
 mod greeting;
 mod inbox;
 mod message;
+mod silence;
 mod store;
 
 use anyhow::{Context, Result, ensure};

@@ -1,18 +1,26 @@
+use crate::silence::{Activity, TRAILING};
 use anyhow::Result;
 use async_trait::async_trait;
 use rustpbx::call::app::{
     AppAction, ApplicationContext, CallApp, CallAppType, CallController, RecordingInfo,
 };
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 
 use crate::store::{Mailbox, Store};
+
+const SILENCE_TIMER: &str = "voicemail-silence";
 
 pub struct MessageApp {
     store: Arc<Store>,
     mailbox: Mailbox,
     greeting: String,
     recording: Option<Uuid>,
+    activity: Arc<Mutex<Activity>>,
+    lead_in_track: Option<String>,
     greeting_track: Option<String>,
 }
 
@@ -23,6 +31,8 @@ impl MessageApp {
             mailbox,
             greeting,
             recording: None,
+            activity: Default::default(),
+            lead_in_track: None,
             greeting_track: None,
         }
     }
@@ -35,6 +45,17 @@ impl MessageApp {
         if let Some(id) = self.recording.take() {
             let expected = self.store.pending(self.mailbox, id);
             if expected == std::path::Path::new(&recording.path) {
+                if !self.activity.lock().unwrap().heard() {
+                    match tokio::fs::remove_file(&expected).await {
+                        Ok(()) => (),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                        Err(e) => tracing::warn!(%e, "Could not remove silent voicemail"),
+                    }
+                    return Ok(AppAction::Hangup {
+                        reason: None,
+                        code: None,
+                    });
+                }
                 let call = &context.call_info;
                 let private = call.sip_headers.iter().any(|(name, value)| {
                     name.eq_ignore_ascii_case("privacy")
@@ -87,14 +108,10 @@ impl CallApp for MessageApp {
             });
         }
         controller.answer().await?;
-        let custom = self.store.greeting(self.mailbox);
-        let greeting = if self.store.has_greeting(self.mailbox).await {
-            custom.to_string_lossy().into_owned()
-        } else {
-            self.greeting.clone()
-        };
-        let track = controller.play_audio(&greeting, false).await?;
-        self.greeting_track = Some(track.track_id().to_owned());
+        let lead_in = controller
+            .play_audio(self.store.lead_in().to_string_lossy(), false)
+            .await?;
+        self.lead_in_track = Some(lead_in.track_id().to_owned());
         Ok(AppAction::Continue)
     }
 
@@ -102,12 +119,30 @@ impl CallApp for MessageApp {
         &mut self,
         track: String,
         controller: &mut CallController,
-        _: &ApplicationContext,
+        context: &ApplicationContext,
     ) -> Result<AppAction> {
-        if self.greeting_track.as_deref() == Some(track.as_str()) {
+        if self.lead_in_track.as_deref() == Some(track.as_str()) {
+            self.lead_in_track = None;
+            let custom = self.store.greeting(self.mailbox);
+            let greeting = if self.store.has_greeting(self.mailbox).await {
+                custom.to_string_lossy().into_owned()
+            } else {
+                self.greeting.clone()
+            };
+            let track = controller.play_audio(&greeting, false).await?;
+            self.greeting_track = Some(track.track_id().to_owned());
+        } else if self.greeting_track.as_deref() == Some(track.as_str()) {
             self.greeting_track = None;
             let id = Uuid::new_v4();
             let path = self.store.pending(self.mailbox, id);
+            self.activity.lock().unwrap().start(Instant::now());
+            context
+                .session_extensions
+                .write()
+                .insert(Activity::observer(
+                    &self.activity,
+                    path.to_string_lossy().into_owned(),
+                ));
             controller
                 .start_recording_mono(
                     path.to_string_lossy(),
@@ -116,8 +151,36 @@ impl CallApp for MessageApp {
                 )
                 .await?;
             self.recording = Some(id);
+            controller.set_timeout(SILENCE_TIMER, TRAILING);
         }
         Ok(AppAction::Continue)
+    }
+
+    async fn on_timeout(
+        &mut self,
+        timeout_id: String,
+        controller: &mut CallController,
+        context: &ApplicationContext,
+    ) -> Result<AppAction> {
+        if timeout_id != SILENCE_TIMER || self.recording.is_none() {
+            return Ok(AppAction::Continue);
+        }
+        let remaining = self.activity.lock().unwrap().remaining(Instant::now());
+        if !remaining.is_zero() {
+            controller.set_timeout(SILENCE_TIMER, remaining);
+            return Ok(AppAction::Continue);
+        }
+        tracing::info!("Voicemail silence timeout");
+        match tokio::time::timeout(Duration::from_secs(3), controller.stop_recording()).await {
+            Ok(Ok(recording)) => self.finish(&recording, context).await,
+            _ => {
+                tracing::warn!("Voicemail recorder did not confirm stop");
+                Ok(AppAction::Hangup {
+                    reason: None,
+                    code: None,
+                })
+            }
+        }
     }
 
     async fn on_dtmf(

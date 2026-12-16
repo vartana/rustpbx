@@ -68,7 +68,7 @@ def stop(process):
 
 
 class Phone:
-    def __init__(self, run, name, password, use_srtp=True, local_port=None):
+    def __init__(self, run, name, password, use_srtp=True, local_port=None, pattern=None):
         self.run = run
         self.name = name
         self.directory = run.root / f"phone-{name}-{secrets.token_hex(3)}"
@@ -79,7 +79,9 @@ class Phone:
         with wave.open(str(self.tx), "wb") as sound:
             sound.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
             samples = array.array("h", (int(5500 * math.sin(2 * math.pi * 620 * n / RATE)) for n in range(RATE)))
-            sound.writeframes(samples.tobytes() * 24)
+            # Each character supplies one second of caller audio.
+            for frame in pattern or "T" * 24:
+                sound.writeframes(samples.tobytes() if frame == "T" else bytes(RATE * 2))
         self.controls = port(socket.SOCK_STREAM)
         listen = local_port or port(socket.SOCK_DGRAM, run.sip_host)
         account = f"<sip:{name}@{run.sip_host}:{run.sip_port};transport=udp>;answermode=manual;audio_codecs=PCMU/8000/1"
@@ -331,7 +333,7 @@ allow_registration = false
                                              phone.events(offsets[phone]), re.I),
                            label=f"{phone.name} stops ringing on fallback")
         wait_until(lambda: "SRTP is Enabled" in caller.events(offset), label="secure media")
-        time.sleep(7)
+        time.sleep(8)
         if finish_by_dtmf:
             caller.command("sndcode", "#")
             wait_until(lambda: "session closed" in caller.events(offset), label="# ends voicemail")
@@ -387,6 +389,35 @@ def greeting_fixture(tone):
     return output.getvalue()
 
 
+def silence_calls(lab):
+    lab.http("/api/pilot-voicemail/9902/greeting", "PUT", greeting_fixture(540), 204)
+    for pattern, earliest, latest, save in [
+        ("." * 24, 9, 12, False),
+        ("TTTT..T" + "." * 17, 11, 14, True),
+    ]:
+        before = lab.inbox()
+        phone = Phone(lab, "9910", lab.password, pattern=pattern)
+        offset = len(phone.events())
+        phone.dial("9902")
+        wait_until(lambda: "Call established" in phone.events(offset), label="voicemail answer")
+        start = time.monotonic()
+        wait_until(lambda: "session closed" in phone.events(offset), timeout=latest, label="silence hangup")
+        duration = time.monotonic() - start
+        assert earliest <= duration <= latest, duration
+        assert_received_tones(phone, (1000, 540))
+        phone.close()
+        if save:
+            message = wait_until(lambda: lab.message_after("9902", before), label="saved voicemail")
+            audio = lab.http(f"/api/pilot-voicemail/9902/messages/{message}")
+            with wave.open(io.BytesIO(audio), "rb") as wav:
+                samples = array.array("h", wav.readframes(wav.getnframes()))
+                rate = wav.getframerate()
+            assert tone_energy(samples[4 * rate:5 * rate], rate, 620) > 1e9
+        else:
+            assert not lab.inbox()["9902"]["messages"]
+        print(f"Silence hangup at {duration:.1f}s, saved={save}", flush=True)
+
+
 def exercise(lab):
     configure = runpy.run_path(str(REPO / "crates/pilot-voicemail/deploy/configure.py"))
     text = lab.path.read_text().replace(
@@ -404,6 +435,9 @@ def exercise(lab):
     lab.http("/api/pilot-voicemail/9901/settings", "PUT", {"enabled": True, "rings": 0}, 422)
     for mailbox in ("9901", "9902", "group"):
         lab.configure(mailbox, True, 1)
+
+    if os.getenv("VOICEMAIL_TEST_SILENCE"):
+        return silence_calls(lab)
 
     caller = Phone(lab, "9910", lab.password)
     first = Phone(lab, "9901", lab.password)
@@ -523,6 +557,17 @@ def exercise(lab):
     assert_received_tones(new_caller, (490, 1000))
     print("A newly created extension played the saved PBX-wide greeting and beep.", flush=True)
     print("Settings and recordings survived restart. Auth, CSRF, playback and deletion verified.", flush=True)
+    # Fresh caller, immediate answer, 1s tone with no leading silence of its own.
+    # Ensure a receiver opening 300ms late still gets the beginning.
+    with wave.open(str(external.rx), "rb") as playback:
+        rate = playback.getframerate()
+        audio = array.array("h", playback.readframes(playback.getnframes()))
+    width = rate // 50
+    speech = [i for i in range(0, len(audio) - width, width)
+              if tone_energy(audio[i:i + width], rate, 490) > 1e10]
+    assert speech and 0.35 <= speech[0] / rate <= 1.2, "Incorrect greeting lead-in"
+    assert len(speech) >= 45, "Lost over 100 ms of the opening tone"
+    print(f"First greeting tone at {speech[0] / rate:.2f}s, {len(speech) * 20}ms received.", flush=True)
 
 
 def main():
