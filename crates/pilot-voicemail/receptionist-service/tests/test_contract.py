@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 os.environ.update({"RECEPTIONIST_BEARER_TOKEN": "x" * 32, "VOICESTUDIO_API_KEY": "voice-key"})
 from app.main import app  # noqa: E402
+from app.asr import Parakeet  # noqa: E402
 
 
 def wav_bytes(seconds=1):
@@ -18,7 +19,8 @@ def wav_bytes(seconds=1):
 
 
 @pytest.fixture
-def client():
+def client(monkeypatch):
+    monkeypatch.setattr(Parakeet, "warmup", lambda self: setattr(self, "model", object()))
     with TestClient(app) as client:
         def upstream(request):
             assert request.headers["authorization"] == "Bearer voice-key"
@@ -85,7 +87,7 @@ def test_private_routes_require_bearer(client):
 
 
 def test_ready_requires_both_inference_paths(client, monkeypatch):
-    assert client.get("/health").status_code == 200
+    assert client.get("/health").json()["model_loaded"] is True
     assert client.get("/ready", headers=AUTH).status_code == 503
     monkeypatch.setattr(client.app.state.parakeet, "transcribe", lambda _: "Billing, please.")
     assert client.post("/transcribe", headers={**AUTH, "Content-Type": "audio/wav"}, content=wav_bytes()).status_code == 200

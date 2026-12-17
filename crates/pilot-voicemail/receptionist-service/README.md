@@ -65,3 +65,20 @@ one successful transcript and one HTTP 503. The adapter used approximately
 approved destination. The greeting and other TTS in those SIP scenarios came
 from the test double. These results are local transcription measurements, not
 CapRover capacity or speech-to-first-audible-response measurements.
+
+### Verified CapRover CPU baseline
+
+On the existing Linux x86-64 CapRover node, the private
+`rustpbx-parakeet-bench` app ran the pinned Parakeet model against four synthetic
+8 kHz µ-law utterances with 2 CPU cores and 2 GiB available to the container.
+All 20 warm decodes matched the expected extension, name, or topic. Decoder
+latency was 271 ms median and 403 ms p95, with 1,023 MiB peak process RSS. The
+20.3-second first decode includes model loading. The adapter now warms Parakeet
+before accepting HTTP requests. Use liveness startup allowances above the
+observed cold-start time.
+
+The benchmark ran one inference at a time, with no SIP or TTS. The benchmark
+app was scaled to zero after collecting measurements. The live RustPBX app
+remained on CapRover release 23. Conversational audio latency, concurrent load
+and RTP quality still require isolated SIP validation using the approved
+PocketTTS model.

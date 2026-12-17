@@ -9,8 +9,7 @@ class Parakeet:
     def __init__(self):
         self.model = None
 
-    def transcribe(self, payload: bytes) -> str:
-        import numpy as np
+    def _load(self):
         import sherpa_onnx
 
         if self.model is None:
@@ -24,10 +23,24 @@ class Parakeet:
                 provider="cpu",
                 num_threads=2,
             )
+        return self.model
+
+    def warmup(self) -> None:
+        import numpy as np
+
+        model = self._load()
+        stream = model.create_stream()
+        stream.accept_waveform(16000, np.zeros(16000, dtype=np.float32))
+        model.decode_stream(stream)
+
+    def transcribe(self, payload: bytes) -> str:
+        import numpy as np
+
+        model = self._load()
         with wave.open(io.BytesIO(payload), "rb") as wav:
             rate = wav.getframerate()
             samples = np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2").astype(np.float32) / 32768
-        stream = self.model.create_stream()
+        stream = model.create_stream()
         stream.accept_waveform(rate, samples)
-        self.model.decode_stream(stream)
+        model.decode_stream(stream)
         return stream.result.text.strip()

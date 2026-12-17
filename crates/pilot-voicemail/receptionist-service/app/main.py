@@ -83,12 +83,14 @@ def _wav_duration_seconds(payload: bytes) -> float:
 async def lifespan(app: FastAPI):
     settings = Settings.from_env()
     app.state.settings = settings
+    app.state.parakeet = Parakeet()
+    # Load and exercise the model before the HTTP listener accepts live speech.
+    await asyncio.to_thread(app.state.parakeet.warmup)
     # VoiceStudio's server-mode authentication accepts its OMNIVOICE_API_KEY as
     # an Authorization Bearer credential (not an invented adapter header).
     app.state.client = httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(settings.timeout_seconds), headers={"Authorization": f"Bearer {settings.voice_key}"})
     app.state.synthesis = asyncio.Semaphore(settings.synthesis_concurrency)
     app.state.transcription = asyncio.Semaphore(settings.transcription_concurrency)
-    app.state.parakeet = Parakeet()
     app.state.transcription_verified = False
     app.state.synthesis_verified = False
     yield
