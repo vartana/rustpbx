@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import tempfile
 import threading
@@ -187,8 +188,11 @@ def real_http_settings():
         assert not token, "RECEPTIONIST_REAL_HTTP_TOKEN requires RECEPTIONIST_REAL_HTTP_URL"
         return None
     parsed = urllib.parse.urlsplit(endpoint)
-    assert parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "::1", "localhost"}, (
-        "RECEPTIONIST_REAL_HTTP_URL must be an http loopback URL base"
+    private_host = parsed.hostname in {"127.0.0.1", "::1", "localhost"} or re.fullmatch(
+        r"srv-captain--[a-z0-9-]+", parsed.hostname or ""
+    )
+    assert parsed.scheme == "http" and private_host, (
+        "RECEPTIONIST_REAL_HTTP_URL must use loopback or a private CapRover service hostname"
     )
     assert not parsed.username and not parsed.password and parsed.path in {"", "/"} and not parsed.query and not parsed.fragment, (
         "RECEPTIONIST_REAL_HTTP_URL must be a URL base without credentials, path, query, or fragment"
