@@ -660,10 +660,16 @@ site_name | default('RustPBX') }}{% endblock %} {% block js_ext %}{% include
       $('fallback-id').value = previous
       updateSummary()
     }
+    function cloneEditorRow(templateId) {
+      const row = $(templateId).content.firstElementChild.cloneNode(true)
+      // The form-wide toggle cannot reach controls inside an inert template.
+      row.querySelectorAll('input,select,textarea,button').forEach((field) => {
+        field.disabled = !loaded || publishing
+      })
+      return row
+    }
     function addDestination(route = {}) {
-      const row = $('destination-template').content.firstElementChild.cloneNode(
-        true,
-      )
+      const row = cloneEditorRow('destination-template')
       row.dataset.id = route.id || crypto.randomUUID()
       targetOptions(row.querySelector('.destination-target'), route.target)
       row.querySelector('.destination-label').value = route.label || ''
@@ -711,7 +717,7 @@ site_name | default('RustPBX') }}{% endblock %} {% block js_ext %}{% include
       return row
     }
     function addQa(item = {}) {
-      const row = $('qa-template').content.firstElementChild.cloneNode(true)
+      const row = cloneEditorRow('qa-template')
       row.querySelector('.qa-question').value = item.question || ''
       row.querySelector('.qa-answer').value = item.answer || ''
       row
