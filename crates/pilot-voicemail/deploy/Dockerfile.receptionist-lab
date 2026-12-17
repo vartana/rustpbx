@@ -24,6 +24,7 @@ RUN ldconfig
 WORKDIR /lab
 COPY --from=pbx-build /tmp/rustpbx /usr/local/bin/rustpbx
 COPY crates/pilot-voicemail/tests crates/pilot-voicemail/tests
+COPY crates/pilot-voicemail/assets/templates /build/crates/pilot-voicemail/assets/templates
 COPY static static
 COPY templates templates
 COPY locales locales
