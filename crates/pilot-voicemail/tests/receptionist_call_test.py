@@ -245,7 +245,11 @@ def main():
                 )
             greeting = profile(voice_id)["greeting"]
             assert lab.http(path + "/preview", "POST", {"voice_id": voice_id, "text": greeting})[:4] == b"RIFF"
-            lab.http(path, "PUT", profile(voice_id), 204)
+            settings = profile(voice_id)
+            if real:
+                # A failed recognition must not ring 9901 by way of the fallback.
+                settings["fallback_id"] = ""
+            lab.http(path, "PUT", settings, 204)
             alex = Phone(lab, "9901", lab.password)
             if real:
                 transfer(lab, 460, alex, speech=narrowband_speech(UTTERANCES[460]), real_tts=True)
