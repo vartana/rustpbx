@@ -3,4 +3,5 @@ FROM ghcr.io/debpalash/voicestudio@sha256:fa41d1f844f5c8db20fc1bfa1842baae695090
 RUN uv pip install --system 'pocket-tts==2.1.0'
 ENV OMNIVOICE_TTS_BACKEND=pockettts OMNIVOICE_ANALYTICS_DISABLED=1 \
     OMNIVOICE_SIDECAR_IDLE_TIMEOUT_S=0 \
+    OMNIVOICE_DATA_DIR=/app/omnivoice_data \
     HF_HOME=/app/omnivoice_data/huggingface
