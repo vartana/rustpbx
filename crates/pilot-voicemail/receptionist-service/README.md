@@ -112,7 +112,20 @@ available memory and a 2.31 one-minute load average. These are host snapshots
 and HTTP concurrency checks.
 
 The transcription benchmark ran one inference at a time, with no SIP or TTS. The benchmark
-app was scaled to zero after collecting measurements. The live RustPBX app
-remained on CapRover release 23. Conversational audio latency, concurrent load
-and RTP quality still require isolated SIP validation using the approved
-PocketTTS model.
+app was scaled to zero after collecting measurements.
+
+The separate RustPBX lab ran PCMU with SRTP against the two private speech
+apps. It verified the exact greeting preview, caller playback, the transfer to
+9901 and the Billing queue transfer to 9902. Six serial fact calls returned the
+configured address and hours. Time from the end of synthetic caller speech
+to the first audible answer was 3.20 seconds median and 3.46 seconds p95 on the
+test media timelines. These results cover one caller at a time. Higher SIP
+concurrency and live RTP quality remain unmeasured. Local SIP tests with a
+speech test double covered offline, external-destination refusal, and speech
+service failure. The locked Rust tests, Python adapter tests, and local
+voicemail and silence regressions passed.
+
+The live RustPBX app remained on CapRover release 23. The lab was scaled to
+zero and its temporary token removed. Before a production release, record
+the current app revision and active calls again. CapRover release 23 was the
+rollback point at the time of this test.
