@@ -82,19 +82,26 @@ def main():
             for extension in ("9901", "9902"):
                 lab.http("/api/extensions", "PUT", {"extension": extension, "display_name": extension})
             settings = profile("__pockettts_default__")
-            settings.update(greeting="How can I help?", fallback_id="", fallback_message="Goodbye.")
+            settings.update(
+                greeting="How can I help?",
+                fallback_id="",
+                fallback_message="Goodbye.",
+                address="Our office is at 123 Main Street in Phoenix, Arizona.",
+            )
             lab.http("/api/ai-receptionist", "PUT", settings, 204)
             for _ in range(repeat):
                 for question, expected in (
-                    ("What is your address?", (("mainstreet",),)),
-                    ("What are your business hours?", (("everyday",), ("1159", "elevenfiftynine"))),
+                    ("Please tell me your office address", (("mainstreet",), ("phoenix",))),
+                    ("What time do you open?", (("everyday",), ("1159", "elevenfiftynine"))),
                 ):
                     sent, (rate, samples) = captured_call(lab, question)
                     end_of_speech = sounding_spans(*sent)[-1][1]
                     received = sounding_spans(rate, samples)
                     assert len(received) == 3, "Expected a greeting, a spoken reply, and the goodbye"
                     start, end = received[1]
-                    check_spoken_reply(endpoint, token, expected, rate, samples[int(start * rate):int(end * rate)])
+                    low = int(max(0, start - 0.15) * rate)
+                    high = int((end + 0.15) * rate)
+                    check_spoken_reply(endpoint, token, expected, rate, samples[low:high])
                     assert start > end_of_speech
                     latencies.append(round(1000 * (start - end_of_speech)))
         finally:
