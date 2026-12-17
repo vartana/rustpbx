@@ -1,256 +1,1058 @@
-{% extends "console/layout.html" %}
-{% block title %}AI Receptionist · {{ site_name | default('RustPBX') }}{% endblock %}
-{% block content %}
-<main id="ai-receptionist" data-api="{{ receptionist_api }}" data-base-path="{{ console_base_path }}" class="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
-  <header class="flex flex-wrap items-end justify-between gap-3 border-b border-base-300 pb-5">
-    <div><p class="text-sm font-medium text-primary">Call handling</p><h1 class="text-3xl font-semibold tracking-tight">AI Receptionist</h1><p class="mt-1 text-base-content/70">Set the greeting, knowledge, availability, and approved handoffs for incoming calls.</p></div>
-    <span id="save-status" class="text-sm text-base-content/60" role="status" aria-live="polite"></span>
+{% extends "console/layout.html" %} {% block title %}AI Receptionist · {{
+site_name | default('RustPBX') }}{% endblock %} {% block js_ext %}{% include
+"ai_receptionist_styles.html" %}{% endblock %} {% block content %}
+<div
+  id="ai-receptionist"
+  data-api="{{ receptionist_api }}"
+  class="mx-auto flex min-h-[calc(100vh-7rem)] max-w-[96rem] flex-col gap-4 p-4 sm:p-6"
+>
+  <header
+    class="flex flex-wrap items-center justify-between gap-3 border-b border-base-300 pb-4"
+  >
+    <h1 class="text-2xl font-semibold tracking-tight">AI Receptionist</h1>
+    <div class="flex flex-wrap items-center justify-end gap-3">
+      <span
+        id="voice-health"
+        class="badge badge-ghost gap-1"
+        role="status"
+        aria-live="polite"
+        >Checking voice service…</span
+      ><span
+        id="live-state"
+        class="badge badge-ghost"
+        role="status"
+        aria-live="polite"
+        >Loading profile…</span
+      >
+      <label class="flex items-center gap-2 text-sm font-medium" for="enabled"
+        ><span>Enable</span
+        ><input
+          id="enabled"
+          type="checkbox"
+          class="toggle toggle-primary"
+          aria-describedby="enabled-help"
+          disabled /></label
+      ><button
+        id="publish"
+        class="btn btn-primary"
+        type="submit"
+        form="receptionist-form"
+        disabled
+      >
+        Publish changes
+      </button>
+    </div>
   </header>
-  <form id="receptionist-form" class="grid gap-6 lg:grid-cols-3">
-    <section class="card border border-base-300 bg-base-100 shadow-sm lg:col-span-2"><div class="card-body gap-5">
-      <div class="flex items-center justify-between gap-4"><div><h2 class="card-title">Receptionist</h2><p class="text-sm text-base-content/65">Answer calls using the profile below.</p></div><input id="enabled" type="checkbox" class="toggle toggle-primary" aria-label="Enable AI receptionist"></div>
-      <label class="form-control"><span class="label-text font-medium">Greeting</span><textarea id="greeting" class="textarea textarea-bordered min-h-28" maxlength="2000"></textarea></label>
-      <div class="grid gap-3 sm:grid-cols-[1fr_auto]"><label class="form-control"><span class="label-text font-medium">Voice</span><select id="voice-id" class="select select-bordered"><option value="">Choose a voice</option></select></label><button id="preview" class="btn btn-outline self-end" type="button">Preview voice</button></div>
-      <audio id="voice-preview" controls class="w-full" hidden></audio>
-      <label class="form-control"><span class="label-text font-medium">Fallback message</span><textarea id="fallback-message" class="textarea textarea-bordered" maxlength="2000" placeholder="What callers hear if no approved handoff is available."></textarea></label>
-    </div></section>
-    <aside class="card border border-base-300 bg-base-100 shadow-sm"><div class="card-body gap-4"><h2 class="card-title">Hours & location</h2><label class="form-control"><span class="label-text">Timezone</span><input id="timezone" class="input input-bordered" placeholder="America/Phoenix"></label><label class="form-control"><span class="label-text">Business hours</span><textarea id="hours" class="textarea textarea-bordered" placeholder="Mon 09:00-17:00 (one weekday per line)"></textarea></label><label class="form-control"><span class="label-text">Holidays</span><textarea id="holidays" class="textarea textarea-bordered" placeholder="2027-01-01 closed (one date per line)"></textarea></label><label class="form-control"><span class="label-text">Address</span><textarea id="address" class="textarea textarea-bordered" placeholder="Street, city, state, postal code"></textarea></label></div></aside>
-    <section class="card border border-base-300 bg-base-100 shadow-sm lg:col-span-2"><div class="card-body gap-4"><div class="flex flex-wrap items-center justify-between gap-2"><div><h2 class="card-title">Approved handoffs</h2><p class="text-sm text-base-content/65">Only currently listed extensions and queues can be saved.</p></div><button id="add-destination" class="btn btn-sm" type="button">Add handoff</button></div><div id="destinations" class="space-y-3"></div><label class="form-control"><span class="label-text font-medium">Fallback handoff</span><select id="fallback-id" class="select select-bordered"><option value="">No automatic fallback</option></select></label></div></section>
-    <section class="card border border-base-300 bg-base-100 shadow-sm"><div class="card-body gap-3"><h2 class="card-title">Approved Q&A</h2><p class="text-sm text-base-content/65">Add facts the receptionist may answer from.</p><div id="qa" class="space-y-3"></div><button id="add-qa" class="btn btn-sm btn-outline" type="button">Add Q&A</button></div></section>
-    <footer class="lg:col-span-3 flex items-center justify-end gap-3"><p id="error" class="mr-auto text-sm text-error" role="alert" hidden></p><button class="btn btn-primary" type="submit">Save receptionist</button></footer>
+  <div id="feedback" class="alert" role="alert" aria-live="assertive" hidden>
+    <span id="feedback-text"></span>
+  </div>
+  <p id="enabled-help" class="sr-only">
+    Turning this off makes the receptionist unavailable to callers.
+  </p>
+  <div id="load-error" class="alert alert-error" role="alert" hidden>
+    <span id="load-error-text"></span
+    ><button id="retry-load" class="btn btn-sm" type="button">Retry</button>
+  </div>
+  <form
+    id="receptionist-form"
+    class="grid min-h-0 flex-1 gap-4 lg:grid-cols-[15rem_minmax(0,1fr)_19rem]"
+    aria-busy="true"
+  >
+    <nav
+      class="rounded-box border border-base-300 bg-base-100 p-3 shadow-sm"
+      aria-label="Receptionist call path"
+    >
+      <p
+        class="px-2 pb-2 text-xs font-semibold uppercase tracking-wider text-base-content/55"
+      >
+        Caller path
+      </p>
+      <div class="menu gap-1 p-0" role="tablist" aria-orientation="vertical">
+        <button
+          class="path-step active"
+          type="button"
+          role="tab"
+          aria-selected="true"
+          id="tab-greeting"
+          aria-controls="panel-greeting"
+          tabindex="0"
+          data-step="greeting"
+        >
+          <span
+            ><b class="step-dot" data-complete="greeting"></b>Greeting</span
+          ></button
+        ><button
+          class="path-step"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          id="tab-answers"
+          aria-controls="panel-answers"
+          tabindex="-1"
+          data-step="answers"
+        >
+          <span
+            ><b class="step-dot" data-complete="answers"></b>Answers</span
+          ></button
+        ><button
+          class="path-step"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          id="tab-handoffs"
+          aria-controls="panel-handoffs"
+          tabindex="-1"
+          data-step="handoffs"
+        >
+          <span
+            ><b class="step-dot" data-complete="handoffs"></b>Handoffs</span
+          ></button
+        ><button
+          class="path-step"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          id="tab-fallback"
+          aria-controls="panel-fallback"
+          tabindex="-1"
+          data-step="fallback"
+        >
+          <span><b class="step-dot" data-complete="fallback"></b>Fallback</span>
+        </button>
+      </div>
+      <div
+        class="mt-5 border-t border-base-300 pt-4 text-xs leading-5 text-base-content/60"
+      >
+        If the first request is unclear, the receptionist asks once before using
+        the fallback.
+      </div>
+    </nav>
+    <section
+      class="min-w-0 rounded-box border border-base-300 bg-base-100 shadow-sm"
+    >
+      <div
+        id="panel-greeting"
+        aria-labelledby="tab-greeting"
+        class="editor-panel card-body gap-5"
+        role="tabpanel"
+        tabindex="0"
+      >
+        <div>
+          <h2 class="card-title">Greeting</h2>
+          <p class="text-sm text-base-content/65">
+            What callers hear after the PBX answers.
+          </p>
+        </div>
+        <label class="form-control grow"
+          ><span class="label-text font-medium">Greeting script</span
+          ><textarea
+            id="greeting"
+            class="textarea textarea-bordered min-h-64 w-full grow text-base leading-7"
+            maxlength="2000"
+            disabled
+          ></textarea>
+        </label>
+        <div class="rounded-box border border-base-300 bg-base-200/35 p-3">
+          <div class="flex flex-wrap items-end gap-3">
+            <label class="form-control min-w-48 flex-1"
+              ><span class="label-text font-medium">Voice</span
+              ><select id="voice-id" class="select select-bordered" disabled>
+                <option value="">Choose a voice</option>
+              </select></label
+            ><button
+              id="preview"
+              class="btn btn-outline"
+              type="button"
+              disabled
+            >
+              Preview
+            </button>
+          </div>
+          <p
+            id="preview-status"
+            class="mt-2 text-sm text-base-content/65"
+            role="status"
+            aria-live="polite"
+          ></p>
+          <audio id="voice-preview" controls class="mt-3 w-full" hidden></audio>
+        </div>
+      </div>
+      <div
+        id="panel-answers"
+        aria-labelledby="tab-answers"
+        class="editor-panel card-body gap-5"
+        role="tabpanel"
+        tabindex="0"
+        hidden
+      >
+        <div>
+          <h2 class="card-title">Approved answers</h2>
+          <p class="text-sm text-base-content/65">
+            Answers when the caller’s request matches this approved question.
+            This does not create generative knowledge.
+          </p>
+        </div>
+        <div class="grid gap-4 border-y border-base-300 py-4 md:grid-cols-2">
+          <section>
+            <h3 class="font-medium">Address</h3>
+            <p class="mb-2 text-sm text-base-content/60">
+              A distinct system fact callers can request.
+            </p>
+            <label class="form-control"
+              ><span class="label-text">Address</span
+              ><textarea
+                id="address"
+                class="textarea textarea-bordered"
+                maxlength="2000"
+                disabled
+              ></textarea>
+            </label>
+          </section>
+          <section>
+            <h3 class="font-medium">Hours</h3>
+            <p class="mb-2 text-sm text-base-content/60">
+              Availability uses this timezone, business hours, and exceptions.
+            </p>
+            <label class="form-control"
+              ><span class="label-text">Timezone</span
+              ><input
+                id="timezone"
+                class="input input-bordered"
+                placeholder="America/Phoenix"
+                disabled /></label
+            ><label class="form-control mt-2"
+              ><span class="label-text">Business hours</span
+              ><textarea
+                id="hours"
+                class="textarea textarea-bordered"
+                placeholder="Mon 09:00-17:00 (one weekday per line)"
+                disabled
+              ></textarea></label
+            ><label class="form-control mt-2"
+              ><span class="label-text">Exceptions</span
+              ><textarea
+                id="holidays"
+                class="textarea textarea-bordered"
+                placeholder="2027-01-01 closed (one date per line)"
+                disabled
+              ></textarea>
+            </label>
+          </section>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 class="font-medium">Question and reply</h3>
+            <p class="text-sm text-base-content/60">
+              Curate only approved questions and replies.
+            </p>
+          </div>
+          <div class="join">
+            <input
+              id="qa-search"
+              class="input input-bordered join-item w-44"
+              type="search"
+              placeholder="Search questions"
+              disabled
+            /><button
+              id="add-qa"
+              class="btn btn-outline join-item"
+              type="button"
+              disabled
+            >
+              Add answer
+            </button>
+          </div>
+        </div>
+        <div id="qa" class="space-y-3"></div>
+      </div>
+      <div
+        id="panel-handoffs"
+        aria-labelledby="tab-handoffs"
+        class="editor-panel card-body gap-5"
+        role="tabpanel"
+        tabindex="0"
+        hidden
+      >
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 class="card-title">Approved handoffs</h2>
+            <p class="text-sm text-base-content/65">
+              Each row is a call-routing rule. Only server-approved extensions
+              and queues are offered.
+            </p>
+          </div>
+          <button
+            id="add-destination"
+            class="btn btn-outline"
+            type="button"
+            disabled
+          >
+            Add handoff
+          </button>
+        </div>
+        <p class="rounded-box bg-warning/10 p-3 text-sm text-base-content/75">
+          Available to configure is not will answer. Queues need explicit
+          internal members; live registration is checked when a call is placed.
+        </p>
+        <div id="destinations" class="space-y-3"></div>
+      </div>
+      <div
+        id="panel-fallback"
+        aria-labelledby="tab-fallback"
+        class="editor-panel card-body gap-5"
+        role="tabpanel"
+        tabindex="0"
+        hidden
+      >
+        <div>
+          <h2 class="card-title">Fallback</h2>
+          <p class="text-sm text-base-content/65">
+            One deliberate terminal policy for the call.
+          </p>
+        </div>
+        <p
+          class="rounded-box border border-base-300 bg-base-200/35 p-3 text-sm"
+        >
+          Used when speech, playback, policy match, destination eligibility, or
+          call handling cannot continue.
+        </p>
+        <label class="form-control"
+          ><span class="label-text font-medium">Fallback message</span
+          ><textarea
+            id="fallback-message"
+            class="textarea textarea-bordered min-h-40"
+            maxlength="2000"
+            disabled
+          ></textarea></label
+        ><label class="form-control"
+          ><span class="label-text font-medium"
+            >Optional approved destination</span
+          ><select id="fallback-id" class="select select-bordered" disabled>
+            <option value="">No fallback handoff</option></select
+          ><span
+            id="fallback-help"
+            class="label-text-alt mt-2 text-base-content/65"
+            >No fallback destination: playback is followed by hangup.</span
+          ></label
+        >
+      </div>
+    </section>
+    <aside
+      class="rounded-box border border-base-300 bg-base-100 p-4 shadow-sm"
+      aria-labelledby="policy-title"
+    >
+      <h2 id="policy-title" class="font-semibold">Call policy</h2>
+      <p class="mt-1 text-sm text-base-content/60">
+        A summary of the settings on this page.
+      </p>
+      <dl id="policy-summary" class="mt-4 space-y-4 text-sm">
+        <div>
+          <dt>Approved answers</dt>
+          <dd id="summary-answers" class="font-medium">—</dd>
+        </div>
+        <div>
+          <dt>Approved handoffs</dt>
+          <dd id="summary-handoffs" class="font-medium">—</dd>
+        </div>
+        <div>
+          <dt>Fallback destination</dt>
+          <dd id="summary-fallback" class="font-medium">—</dd>
+        </div>
+        <div>
+          <dt>Hours coverage</dt>
+          <dd id="summary-hours" class="font-medium">—</dd>
+        </div>
+        <div>
+          <dt>Address coverage</dt>
+          <dd id="summary-address" class="font-medium">—</dd>
+        </div>
+      </dl>
+      <div
+        id="policy-gaps"
+        class="mt-5 rounded-box bg-base-200/60 p-3 text-sm text-base-content/70"
+      ></div>
+    </aside>
   </form>
-  <template id="destination-template"><fieldset class="rounded-box border border-base-300 p-4"><div class="grid gap-3 md:grid-cols-2"><label class="form-control"><span class="label-text">Label</span><input class="input input-bordered destination-label" required></label><label class="form-control"><span class="label-text">Destination</span><select class="select select-bordered destination-target" required></select></label><label class="form-control"><span class="label-text">Aliases</span><input class="input input-bordered destination-aliases" placeholder="Separate with commas"></label><label class="form-control"><span class="label-text">Notes</span><input class="input input-bordered destination-notes"></label></div><button class="btn btn-ghost btn-sm mt-3 destination-remove" type="button">Remove</button></fieldset></template>
-  <template id="qa-template"><fieldset class="rounded-box border border-base-300 p-3"><label class="form-control"><span class="label-text">Question</span><input class="input input-bordered qa-question"></label><label class="form-control mt-2"><span class="label-text">Answer</span><textarea class="textarea textarea-bordered qa-answer"></textarea></label><button class="btn btn-ghost btn-sm mt-2 qa-remove" type="button">Remove</button></fieldset></template>
-</main>
-{% endblock %}
-{% block scripts %}
+  <template id="destination-template"
+    ><fieldset class="destination-row rounded-box border border-base-300 p-4">
+      <legend class="sr-only">Approved handoff</legend>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <p class="font-medium">
+          When caller asks for <span class="route-label">this topic</span> →
+          send to <span class="route-target">a destination</span>
+        </p>
+        <div class="join">
+          <button
+            class="btn btn-ghost btn-xs destination-up"
+            type="button"
+            aria-label="Move handoff up"
+          >
+            ↑</button
+          ><button
+            class="btn btn-ghost btn-xs destination-down"
+            type="button"
+            aria-label="Move handoff down"
+          >
+            ↓</button
+          ><button
+            class="btn btn-ghost btn-xs text-error destination-remove"
+            type="button"
+          >
+            Remove
+          </button>
+        </div>
+      </div>
+      <div class="mt-3 grid gap-3 md:grid-cols-2">
+        <label class="form-control"
+          ><span class="label-text">Label</span
+          ><input
+            class="input input-bordered destination-label"
+            required
+            disabled /></label
+        ><label class="form-control"
+          ><span class="label-text">Extension or Queue</span
+          ><select
+            class="select select-bordered destination-target"
+            required
+            disabled
+          ></select></label
+        ><label class="form-control"
+          ><span class="label-text">Aliases / topics</span
+          ><input
+            class="input input-bordered destination-aliases"
+            placeholder="Separate with commas"
+            disabled /></label
+        ><label class="form-control"
+          ><span class="label-text">Notes</span
+          ><input class="input input-bordered destination-notes" disabled
+        /></label>
+      </div>
+      <p
+        class="destination-warning mt-3 text-sm text-warning"
+        hidden
+      ></p></fieldset
+  ></template>
+  <template id="qa-template"
+    ><fieldset class="qa-row rounded-box border border-base-300 p-3">
+      <div class="flex justify-between gap-2">
+        <span class="text-sm font-medium">Approved answer</span
+        ><button
+          class="btn btn-ghost btn-xs text-error qa-remove"
+          type="button"
+        >
+          Remove
+        </button>
+      </div>
+      <label class="form-control mt-2"
+        ><span class="label-text">Question</span
+        ><input class="input input-bordered qa-question" disabled /></label
+      ><label class="form-control mt-2"
+        ><span class="label-text">Approved reply</span
+        ><textarea
+          class="textarea textarea-bordered qa-answer"
+          disabled
+        ></textarea>
+      </label></fieldset
+  ></template>
+</div>
+{% endblock %} {% block scripts %}
 <script>
-;(() => {
-  const root = document.getElementById('ai-receptionist')
-  const $ = (id) => document.getElementById(id)
-  const api = root.dataset.api
-  let model, audioUrl
-  const csrf = () =>
-    document.cookie
-      .split('; ')
-      .find((v) => v.startsWith('csrf_token='))
-      ?.slice(11) || ''
-  const request = async (path = '', options = {}) => {
-    const response = await fetch(api + path, {
-      credentials: 'same-origin',
-      cache: 'no-store',
-      ...options,
-      headers: { 'X-CSRF-Token': csrf(), ...options.headers },
-    })
-    if (!response.ok) {
-      const body = await response.json().catch(() => ({}))
-      throw new Error(
-        response.status === 401 || response.status === 403
-          ? 'Your session may have expired.'
-          : body.error || `Request failed (${response.status}).`,
-      )
-    }
-    return response
-  }
-  const text = (tag, value) => {
-    const node = document.createElement(tag)
-    node.textContent = value
-    return node
-  }
-  const error = (message) => {
-    $('error').textContent = message || ''
-    $('error').hidden = !message
-  }
-  const targetOptions = (select) => {
-    select.replaceChildren(text('option', 'Choose a destination'))
-    select.options[0].value = ''
-    for (const [kind, items] of [
-      ['extension', model.destinations.extensions || []],
-      ['queue', model.destinations.queues || []],
-    ])
-      for (const item of items) {
-        const option = text(
-          'option',
-          `${kind === 'extension' ? 'Extension' : 'Queue'} · ${item.name || item.id}`,
+  ;(() => {
+    const root = document.getElementById('ai-receptionist'),
+      $ = (id) => document.getElementById(id),
+      api = root.dataset.api
+    let model,
+      published,
+      audioUrl,
+      previewing = false,
+      publishing = false,
+      loaded = false
+    const controls = () => [
+        ...document.querySelectorAll(
+          '#receptionist-form input,#receptionist-form textarea,#receptionist-form select,#receptionist-form button',
+        ),
+        $('enabled'),
+        $('publish'),
+      ],
+      csrf = () =>
+        document.cookie
+          .split('; ')
+          .find((v) => v.startsWith('csrf_token='))
+          ?.slice(11) || '',
+      node = (tag, value) => {
+        const el = document.createElement(tag)
+        el.textContent = value
+        return el
+      },
+      clone = (value) => JSON.parse(JSON.stringify(value)),
+      normalized = (value) =>
+        JSON.stringify(value, (_key, item) =>
+          item && typeof item === 'object' && !Array.isArray(item)
+            ? Object.fromEntries(
+                Object.keys(item)
+                  .sort()
+                  .map((key) => [key, item[key]]),
+              )
+            : item,
+        ),
+      same = (a, b) => normalized(a) === normalized(b)
+    const request = async (path = '', options = {}) => {
+      const r = await fetch(api + path, {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        ...options,
+        headers: { 'X-CSRF-Token': csrf(), ...options.headers },
+      })
+      if (!r.ok) {
+        const body = await r.json().catch(() => ({}))
+        throw new Error(
+          r.status === 401 || r.status === 403
+            ? 'Your session may have expired.'
+            : body.error || `Request failed (${r.status}).`,
         )
-        option.value = `${kind}:${item.id}`
+      }
+      return r
+    }
+    const feedback = (message = '', type = 'error') => {
+        $('feedback-text').textContent = message
+        $('feedback').className =
+          `alert ${type === 'error' ? 'alert-error' : 'alert-success'}`
+        $('feedback').hidden = !message
+      },
+      toggleControls = (disabled) =>
+        controls().forEach((el) => {
+          el.disabled = disabled
+        }),
+      available = (kind, id) =>
+        (
+          model.destinations?.[
+            kind === 'extension' ? 'extensions' : 'queues'
+          ] || []
+        ).some((item) => item.id === id),
+      unavailable = (select, value, label) => {
+        const option = node('option', label)
+        option.value = value
+        option.dataset.unavailable = 'true'
         select.append(option)
       }
-  }
-  const refreshFallbacks = () => {
-    const previous = $('fallback-id').value
-    $('fallback-id').replaceChildren(text('option', 'No automatic fallback'))
-    $('fallback-id').options[0].value = ''
-    for (const row of document.querySelectorAll('#destinations fieldset')) {
-      const label = row.querySelector('.destination-label').value.trim()
-      const id = row.dataset.id
-      if (!id) continue
-      const option = text('option', label || 'Unnamed handoff')
-      option.value = id
-      $('fallback-id').append(option)
-    }
-    $('fallback-id').value = [...$('fallback-id').options].some(
-      (o) => o.value === previous,
-    )
-      ? previous
-      : ''
-  }
-  function addDestination(route = {}) {
-    const row = $('destination-template').content.firstElementChild.cloneNode(
-      true,
-    )
-    row.dataset.id = route.id || crypto.randomUUID()
-    targetOptions(row.querySelector('.destination-target'))
-    row.querySelector('.destination-label').value = route.label || ''
-    row.querySelector('.destination-target').value = route.target
-      ? `${Object.keys(route.target)[0]}:${Object.values(route.target)[0]}`
-      : ''
-    row.querySelector('.destination-aliases').value = (
-      route.aliases || []
-    ).join(', ')
-    row.querySelector('.destination-notes').value = route.notes || ''
-    row.querySelector('.destination-remove').onclick = () => {
-      row.remove()
-      refreshFallbacks()
-    }
-    row.querySelector('.destination-label').oninput = refreshFallbacks
-    $('destinations').append(row)
-  }
-  function addQa(item = {}) {
-    const row = $('qa-template').content.firstElementChild.cloneNode(true)
-    row.querySelector('.qa-question').value = item.question || ''
-    row.querySelector('.qa-answer').value = item.answer || ''
-    row.querySelector('.qa-remove').onclick = () => row.remove()
-    $('qa').append(row)
-  }
-  function setProfile(profile) {
-    $('enabled').checked = !!profile.enabled
-    $('greeting').value = profile.greeting || ''
-    $('voice-id').value = profile.voice_id || ''
-    $('fallback-message').value = profile.fallback_message || ''
-    const hours = profile.hours || {}
-    $('timezone').value = hours.timezone || ''
-    $('hours').value = hours.business || hours.text || ''
-    $('holidays').value = Array.isArray(hours.holidays)
-      ? hours.holidays.join('\n')
-      : hours.holidays || ''
-    $('address').value =
-      typeof profile.address === 'string'
-        ? profile.address
-        : profile.address?.text || ''
-    for (const route of profile.destinations || []) addDestination(route)
-    refreshFallbacks()
-    $('fallback-id').value = profile.fallback_id || ''
-    for (const item of profile.qa || []) addQa(item)
-  }
-  function profile() {
-    const destinations = [
-      ...document.querySelectorAll('#destinations fieldset'),
-    ].map((row) => {
-      const value = row.querySelector('.destination-target').value
-      const separator = value.indexOf(':')
-      const kind = value.slice(0, separator),
-        id = value.slice(separator + 1)
-      return {
-        id: row.dataset.id,
-        target: { [kind]: id },
-        label: row.querySelector('.destination-label').value.trim(),
-        aliases: row
-          .querySelector('.destination-aliases')
-          .value.split(',')
-          .map((x) => x.trim())
-          .filter(Boolean),
-        notes: row.querySelector('.destination-notes').value.trim(),
+    const targetOptions = (select, target) => {
+      select.replaceChildren(node('option', 'Choose a destination'))
+      select.options[0].value = ''
+      for (const [kind, items] of [
+        ['extension', model.destinations.extensions || []],
+        ['queue', model.destinations.queues || []],
+      ])
+        for (const item of items) {
+          const option = node(
+            'option',
+            `${kind === 'extension' ? 'Extension' : 'Queue'} · ${item.name || item.id}`,
+          )
+          option.value = `${kind}:${item.id}`
+          select.append(option)
+        }
+      if (target) {
+        const kind = Object.keys(target)[0],
+          id = Object.values(target)[0],
+          value = `${kind}:${id}`
+        if (!available(kind, id))
+          unavailable(
+            select,
+            value,
+            `Published but unavailable · ${kind} ${id}`,
+          )
+        select.value = value
       }
-    })
-    const holidays = $('holidays')
-      .value.split('\n')
-      .map((x) => x.trim())
-      .filter(Boolean)
-    const qa = [...document.querySelectorAll('#qa fieldset')]
-      .map((row) => ({
-        question: row.querySelector('.qa-question').value.trim(),
-        answer: row.querySelector('.qa-answer').value.trim(),
-      }))
-      .filter((item) => item.question || item.answer)
-    return {
-      enabled: $('enabled').checked,
-      greeting: $('greeting').value.trim(),
-      voice_id: $('voice-id').value,
-      destinations,
-      fallback_id: $('fallback-id').value,
-      fallback_message: $('fallback-message').value.trim(),
-      hours: {
-        timezone: $('timezone').value.trim(),
-        business: $('hours').value.trim(),
-        holidays,
-      },
-      address: $('address').value.trim(),
-      qa,
     }
-  }
-  $('add-destination').onclick = () => {
-    addDestination()
-    refreshFallbacks()
-  }
-  $('add-qa').onclick = () => addQa()
-  $('preview').onclick = async () => {
-    error('')
-    const voice = $('voice-id').value,
-      greeting = $('greeting').value.trim()
-    if (!voice || !greeting)
-      return error('Choose a voice and enter a greeting before previewing.')
-    try {
-      const response = await request('/preview', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ voice_id: voice, text: greeting }),
-      })
-      if (audioUrl) URL.revokeObjectURL(audioUrl)
-      audioUrl = URL.createObjectURL(await response.blob())
-      $('voice-preview').src = audioUrl
-      $('voice-preview').hidden = false
-      await $('voice-preview').play()
-    } catch (e) {
-      error(e.message)
+    const routeText = (row) => {
+      const label = row.querySelector('.destination-label').value.trim(),
+        target = row.querySelector('.destination-target')
+      row.querySelector('.route-label').textContent = label || 'this topic'
+      row.querySelector('.route-target').textContent =
+        target.options[target.selectedIndex]?.text || 'a destination'
     }
-  }
-  $('receptionist-form').onsubmit = async (event) => {
-    event.preventDefault()
-    error('')
-    const button = event.submitter
-    button.disabled = true
-    $('save-status').textContent = 'Saving…'
-    try {
-      await request('', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(profile()),
-      })
-      $('save-status').textContent = 'Saved.'
-    } catch (e) {
-      error(e.message)
-      $('save-status').textContent = ''
-    } finally {
-      button.disabled = false
-    }
-  }
-  request()
-    .then((response) => response.json())
-    .then((data) => {
-      model = data
-      for (const voice of data.voices || []) {
-        const option = text('option', voice.name || voice.id)
-        option.value = voice.id
-        $('voice-id').append(option)
-      }
-      setProfile(data.profile || {})
-      if (!data.voice_service_available)
-        error(
-          'The local voice service is unavailable. You can still disable the receptionist.',
+    const refreshFallbacks = (previous = $('fallback-id').value) => {
+      $('fallback-id').replaceChildren(node('option', 'No fallback handoff'))
+      $('fallback-id').options[0].value = ''
+      for (const row of document.querySelectorAll('.destination-row')) {
+        const option = node(
+          'option',
+          row.querySelector('.destination-label').value.trim() ||
+            'Unnamed handoff',
         )
+        option.value = row.dataset.id
+        $('fallback-id').append(option)
+      }
+      if (
+        previous &&
+        ![...$('fallback-id').options].some((o) => o.value === previous)
+      )
+        unavailable(
+          $('fallback-id'),
+          previous,
+          `Published but unavailable · handoff ${previous}`,
+        )
+      $('fallback-id').value = previous
+      updateSummary()
+    }
+    function addDestination(route = {}) {
+      const row = $('destination-template').content.firstElementChild.cloneNode(
+        true,
+      )
+      row.dataset.id = route.id || crypto.randomUUID()
+      targetOptions(row.querySelector('.destination-target'), route.target)
+      row.querySelector('.destination-label').value = route.label || ''
+      row.querySelector('.destination-aliases').value = (
+        route.aliases || []
+      ).join(', ')
+      row.querySelector('.destination-notes').value = route.notes || ''
+      const bad =
+          route.target &&
+          !available(
+            Object.keys(route.target)[0],
+            Object.values(route.target)[0],
+          ),
+        warning = row.querySelector('.destination-warning')
+      warning.hidden = !bad
+      warning.textContent = bad
+        ? 'This published destination is unavailable. Select a replacement or remove this rule before publishing an enabled profile.'
+        : ''
+      row.querySelectorAll('input,select').forEach((el) =>
+        el.addEventListener('input', () => {
+          routeText(row)
+          warning.hidden = !row.querySelector('.destination-target')
+            .selectedOptions[0]?.dataset.unavailable
+          refreshFallbacks()
+          changed()
+        }),
+      )
+      row.querySelector('.destination-remove').onclick = () => {
+        row.remove()
+        refreshFallbacks()
+        changed()
+      }
+      row.querySelector('.destination-up').onclick = () => {
+        const prev = row.previousElementSibling
+        if (prev) row.parentNode.insertBefore(row, prev)
+        changed()
+      }
+      row.querySelector('.destination-down').onclick = () => {
+        const next = row.nextElementSibling
+        if (next) row.parentNode.insertBefore(next, row)
+        changed()
+      }
+      routeText(row)
+      $('destinations').append(row)
+      return row
+    }
+    function addQa(item = {}) {
+      const row = $('qa-template').content.firstElementChild.cloneNode(true)
+      row.querySelector('.qa-question').value = item.question || ''
+      row.querySelector('.qa-answer').value = item.answer || ''
+      row
+        .querySelectorAll('input,textarea')
+        .forEach((el) => el.addEventListener('input', changed))
+      row.querySelector('.qa-remove').onclick = () => {
+        row.remove()
+        changed()
+      }
+      $('qa').append(row)
+      return row
+    }
+    function setProfile(profile) {
+      $('enabled').checked = !!profile.enabled
+      $('greeting').value = profile.greeting || ''
+      const voice = profile.voice_id || ''
+      $('voice-id').value = voice
+      if (voice && $('voice-id').value !== voice) {
+        unavailable(
+          $('voice-id'),
+          voice,
+          `Published but unavailable · ${voice}`,
+        )
+        $('voice-id').value = voice
+      }
+      $('fallback-message').value = profile.fallback_message || ''
+      const hours = profile.hours || {}
+      $('timezone').value = hours.timezone || ''
+      $('hours').value = hours.business || ''
+      $('holidays').value = Array.isArray(hours.holidays)
+        ? hours.holidays.join('\n')
+        : ''
+      $('address').value = profile.address || ''
+      $('destinations').replaceChildren()
+      ;(profile.destinations || []).forEach(addDestination)
+      refreshFallbacks(profile.fallback_id || '')
+      $('qa').replaceChildren()
+      ;(profile.qa || []).forEach(addQa)
+      updateSummary()
+    }
+    function profile() {
+      const destinations = [
+        ...document.querySelectorAll('.destination-row'),
+      ].map((row) => {
+        const target = row.querySelector('.destination-target').value
+        const separator = target.indexOf(':')
+        const kind = target.slice(0, separator)
+        const id = target.slice(separator + 1)
+        return {
+          id: row.dataset.id,
+          target: { [kind]: id },
+          label: row.querySelector('.destination-label').value.trim(),
+          aliases: row
+            .querySelector('.destination-aliases')
+            .value.split(',')
+            .map((x) => x.trim())
+            .filter(Boolean),
+          notes: row.querySelector('.destination-notes').value.trim(),
+        }
+      })
+      return {
+        enabled: $('enabled').checked,
+        greeting: $('greeting').value.trim(),
+        voice_id: $('voice-id').value,
+        destinations,
+        fallback_id: $('fallback-id').value,
+        fallback_message: $('fallback-message').value.trim(),
+        hours: {
+          timezone: $('timezone').value.trim(),
+          business: $('hours').value.trim(),
+          holidays: $('holidays')
+            .value.split('\n')
+            .map((x) => x.trim())
+            .filter(Boolean),
+        },
+        address: $('address').value.trim(),
+        qa: [...document.querySelectorAll('.qa-row')]
+          .map((row) => ({
+            question: row.querySelector('.qa-question').value.trim(),
+            answer: row.querySelector('.qa-answer').value.trim(),
+          }))
+          .filter((item) => item.question || item.answer),
+      }
+    }
+    const invalidSaved = () => {
+      const p = profile()
+      return (
+        (p.voice_id &&
+          !model.voices.some((voice) => voice.id === p.voice_id)) ||
+        p.destinations.some(
+          (route) =>
+            !available(
+              Object.keys(route.target)[0],
+              Object.values(route.target)[0],
+            ),
+        ) ||
+        (p.fallback_id &&
+          !p.destinations.some((route) => route.id === p.fallback_id))
+      )
+    }
+    function updateSummary() {
+      if (!loaded) return
+      const p = profile(),
+        fallback = p.destinations.find((route) => route.id === p.fallback_id)
+      $('summary-answers').textContent =
+        `${p.qa.length} curated${p.qa.length === 1 ? ' answer' : ' answers'}`
+      $('summary-handoffs').textContent = p.destinations.length
+        ? `${p.destinations.length} approved ${p.destinations.length === 1 ? 'rule' : 'rules'}`
+        : 'No approved handoffs'
+      $('summary-fallback').textContent = fallback
+        ? fallback.label || 'Unnamed handoff'
+        : p.fallback_id
+          ? 'Unavailable'
+          : 'Playback, then hang up'
+      $('summary-hours').textContent =
+        p.hours.business || p.hours.holidays.length
+          ? p.hours.timezone || 'Timezone required'
+          : 'Not provided'
+      $('summary-address').textContent = p.address
+        ? 'Available'
+        : 'Not provided'
+      const gaps = []
+      if (!p.greeting) gaps.push('Greeting is required.')
+      if (!p.voice_id) gaps.push('Voice is required.')
+      if (!p.fallback_message) gaps.push('Fallback message is required.')
+      if (invalidSaved())
+        gaps.push('Replace or remove unavailable published items.')
+      $('policy-gaps').textContent = gaps.join(' ')
+      $('policy-gaps').hidden = gaps.length === 0
+      for (const [step, complete] of Object.entries({
+        greeting: !!p.greeting && !!p.voice_id,
+        answers: p.qa.length > 0 || !!p.address || !!p.hours.business,
+        handoffs: p.destinations.length > 0,
+        fallback: !!p.fallback_message,
+      }))
+        document
+          .querySelector(`[data-complete="${step}"]`)
+          .classList.toggle('is-complete', complete)
+    }
+    const publishable = (p = profile()) =>
+      !!p.greeting && !!p.voice_id && !!p.fallback_message
+    function changed() {
+      if (!loaded || publishing) return
+      updateSummary()
+      const unchanged = same(profile(), published),
+        live = unchanged && published.enabled && publishable(published)
+      $('live-state').className = unchanged
+        ? live
+          ? 'badge badge-success'
+          : 'badge badge-ghost'
+        : 'badge badge-warning'
+      $('live-state').textContent = unchanged
+        ? live
+          ? 'Published'
+          : 'Not live'
+        : 'Changes not published'
+    }
+    function setStep(step) {
+      document.querySelectorAll('.path-step').forEach((button) => {
+        const active = button.dataset.step === step
+        button.classList.toggle('active', active)
+        button.setAttribute('aria-selected', active)
+        button.tabIndex = active ? 0 : -1
+      })
+      document.querySelectorAll('.editor-panel').forEach((panel) => {
+        panel.hidden = panel.id !== `panel-${step}`
+      })
+    }
+    async function load() {
+      loaded = false
+      toggleControls(true)
+      $('receptionist-form').setAttribute('aria-busy', 'true')
+      $('load-error').hidden = true
+      feedback('')
+      try {
+        const data = await request().then((r) => r.json())
+        if (!data || !data.profile || !Array.isArray(data.voices))
+          throw new Error(
+            'The receptionist profile was incomplete. Retry before editing.',
+          )
+        model = data
+        $('voice-id').replaceChildren(node('option', 'Choose a voice'))
+        $('voice-id').options[0].value = ''
+        data.voices.forEach((voice) => {
+          const option = node('option', voice.name || voice.id)
+          option.value = voice.id
+          $('voice-id').append(option)
+        })
+        published = clone(data.profile)
+        setProfile(published)
+        loaded = true
+        toggleControls(false)
+        $('receptionist-form').setAttribute('aria-busy', 'false')
+        $('voice-health').className =
+          `badge ${data.voice_service_available ? 'badge-success' : 'badge-error'}`
+        $('voice-health').textContent = data.voice_service_available
+          ? 'Voice service healthy'
+          : 'Voice service unavailable'
+        changed()
+        if (!data.voice_service_available)
+          feedback(
+            'Voice service is unavailable. You may disable the receptionist, but publishing it live is blocked.',
+            'error',
+          )
+      } catch (e) {
+        $('load-error-text').textContent =
+          `${e.message} The published profile has not been changed.`
+        $('load-error').hidden = false
+        $('live-state').textContent = 'Profile unavailable'
+        $('voice-health').textContent = 'Voice service unknown'
+      }
+    }
+    $('retry-load').onclick = load
+    const tabs = [...root.querySelectorAll('.path-step')]
+    tabs.forEach((button, index) => {
+      button.onclick = () => setStep(button.dataset.step)
+      button.onkeydown = (event) => {
+        const nextIndex = {
+          ArrowDown: (index + 1) % tabs.length,
+          ArrowRight: (index + 1) % tabs.length,
+          ArrowUp: (index + tabs.length - 1) % tabs.length,
+          ArrowLeft: (index + tabs.length - 1) % tabs.length,
+          Home: 0,
+          End: tabs.length - 1,
+        }[event.key]
+        if (nextIndex === undefined) return
+        event.preventDefault()
+        const next = tabs[nextIndex]
+        setStep(next.dataset.step)
+        next.focus()
+      }
     })
-    .catch((e) => error(e.message))
-})()
+    $('add-destination').onclick = () => {
+      const row = addDestination()
+      row.querySelector('.destination-label').focus()
+      refreshFallbacks()
+      changed()
+    }
+    $('add-qa').onclick = () => {
+      $('qa-search').value = ''
+      root.querySelectorAll('.qa-row').forEach((row) => {
+        row.hidden = false
+      })
+      addQa().querySelector('.qa-question').focus()
+      changed()
+    }
+    $('qa-search').oninput = (event) => {
+      const needle = event.target.value.toLowerCase()
+      document.querySelectorAll('.qa-row').forEach((row) => {
+        const question = row.querySelector('.qa-question').value.toLowerCase()
+        const answer = row.querySelector('.qa-answer').value.toLowerCase()
+        row.hidden =
+          !!needle && !question.includes(needle) && !answer.includes(needle)
+      })
+    }
+    ;[
+      'enabled',
+      'greeting',
+      'voice-id',
+      'fallback-message',
+      'fallback-id',
+      'timezone',
+      'hours',
+      'holidays',
+      'address',
+    ].forEach((id) => $(id).addEventListener('input', changed))
+    $('preview').onclick = async () => {
+      if (previewing || publishing) return
+      feedback('')
+      const voice = $('voice-id').value,
+        greeting = $('greeting').value.trim()
+      if (!voice || !greeting)
+        return feedback(
+          'Choose a voice and enter a greeting before previewing.',
+        )
+      if (!model.voices.some((item) => item.id === voice))
+        return feedback('Choose an available voice before previewing.')
+      previewing = true
+      $('preview').disabled = true
+      $('publish').disabled = true
+      $('preview-status').textContent = 'Preparing preview…'
+      const snapshot = `${voice}\u0000${greeting}`
+      try {
+        const response = await request('/preview', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ voice_id: voice, text: greeting }),
+          }),
+          blob = await response.blob()
+        if (
+          snapshot !==
+          `${$('voice-id').value}\u0000${$('greeting').value.trim()}`
+        ) {
+          $('preview-status').textContent =
+            'Preview discarded because the greeting or voice changed.'
+          return
+        }
+        if (audioUrl) URL.revokeObjectURL(audioUrl)
+        audioUrl = URL.createObjectURL(blob)
+        $('voice-preview').src = audioUrl
+        $('voice-preview').hidden = false
+        try {
+          await $('voice-preview').play()
+          $('preview-status').textContent = 'Playing preview.'
+        } catch (_) {
+          $('preview-status').textContent = 'Preview ready; press Play.'
+        }
+      } catch (e) {
+        $('preview-status').textContent = `Preview unavailable: ${e.message}`
+      } finally {
+        previewing = false
+        $('preview').disabled = false
+        $('publish').disabled = false
+      }
+    }
+    $('receptionist-form').onsubmit = async (event) => {
+      event.preventDefault()
+      if (!loaded || publishing || previewing) return
+      const submitted = profile()
+      if (submitted.enabled && !model.voice_service_available)
+        return feedback(
+          'Voice service is unavailable. Disable the receptionist or restore voice service before publishing.',
+          'error',
+        )
+      if (submitted.enabled && invalidSaved())
+        return feedback(
+          'Replace or remove unavailable published items before publishing an enabled receptionist.',
+          'error',
+        )
+      if (
+        !submitted.enabled &&
+        published.enabled &&
+        !confirm(
+          'Disable AI Receptionist? The receptionist will be unavailable to callers.',
+        )
+      )
+        return
+      publishing = true
+      toggleControls(true)
+      $('publish').textContent = 'Publishing…'
+      $('live-state').className = 'badge badge-warning'
+      $('live-state').textContent = 'Publishing…'
+      feedback('')
+      let accepted = false
+      try {
+        const current = await request().then((response) => response.json())
+        if (!current?.profile || !same(current.profile, published)) {
+          loaded = false
+          $('live-state').textContent = 'Profile changed'
+          $('load-error-text').textContent =
+            'The published profile changed while you were editing. Reload before publishing again.'
+          $('load-error').hidden = false
+          return
+        }
+        await request('', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(submitted),
+        })
+        accepted = true
+        const data = await request().then((r) => r.json())
+        if (
+          !data?.profile ||
+          !Array.isArray(data.voices) ||
+          !same(data.profile, submitted)
+        )
+          throw new Error('The current profile could not be confirmed.')
+        model = data
+        published = clone(data.profile)
+        $('voice-id').replaceChildren(node('option', 'Choose a voice'))
+        $('voice-id').options[0].value = ''
+        data.voices.forEach((voice) => {
+          const option = node('option', voice.name || voice.id)
+          option.value = voice.id
+          $('voice-id').append(option)
+        })
+        setProfile(published)
+        $('live-state').className =
+          `badge ${published.enabled ? 'badge-success' : 'badge-ghost'}`
+        $('live-state').textContent = published.enabled
+          ? 'Published'
+          : 'Not live'
+        feedback(
+          published.enabled
+            ? 'Published. Calls use this version now.'
+            : 'Receptionist disabled.',
+          'success',
+        )
+      } catch (e) {
+        if (accepted) {
+          loaded = false
+          $('live-state').className = 'badge badge-warning'
+          $('live-state').textContent = 'Verification pending'
+          $('load-error-text').textContent =
+            'The save was accepted. Reload the current profile before editing again.'
+          $('load-error').hidden = false
+        } else {
+          feedback(e.message, 'error')
+        }
+      } finally {
+        publishing = false
+        toggleControls(!loaded)
+        $('publish').textContent = 'Publish changes'
+        changed()
+      }
+    }
+    load()
+  })()
 </script>
 {% endblock %}
