@@ -37,7 +37,7 @@ no attached production volumes. Set its Captain Definition path to
 Supply `RECEPTIONIST_REAL_HTTP_URL` as the private speech adapter service URL
 and `RECEPTIONIST_REAL_HTTP_TOKEN` as its bearer secret. The container creates
 a temporary PBX database and synthetic endpoints and runs the real speech
-harness. Inspect its `RECEPTIONIST_LAB_EXIT` line for the result, then scale
+transfer and spoken-fact harnesses. The reply test compares the caller’s 8 kHz input and output audio timelines to estimate time from end of speech to the first audible answer. Inspect its `RECEPTIONIST_LAB_EXIT` line for the result, then scale
 the lab to zero and clear its test token.
 
 ## Rollback

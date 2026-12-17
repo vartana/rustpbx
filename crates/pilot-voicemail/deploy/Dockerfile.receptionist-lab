@@ -31,4 +31,4 @@ ENV VOICEMAIL_TEST_BINARY=/usr/local/bin/rustpbx \
     BARESIP_MODULES=/usr/local/lib/baresip/modules \
     BARESIP_AUDIO=/usr/local/share/baresip
 # Keep the test result available to the CapRover log reader before stopping the replica.
-ENTRYPOINT ["/bin/sh", "-c", "python3 crates/pilot-voicemail/tests/receptionist_call_test.py; result=$?; echo RECEPTIONIST_LAB_EXIT=$result; exec sleep 600"]
+ENTRYPOINT ["/bin/sh", "-c", "python3 crates/pilot-voicemail/tests/receptionist_call_test.py && python3 crates/pilot-voicemail/tests/receptionist_reply_test.py; result=$?; echo RECEPTIONIST_LAB_EXIT=$result; exec sleep 600"]
