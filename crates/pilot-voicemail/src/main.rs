@@ -12,6 +12,7 @@ use rsipstack::sip::{Request, StatusCode};
 use rustpbx::{
     addons::{Addon, SidebarItem},
     app::AppState,
+    branding::{BrandContext, BrandingProvider},
     call::{
         DEFAULT_QUEUE_HOLD_AUDIO, DialStrategy, Dialplan, DialplanFlow, FailureAction,
         QueueFallbackAction, QueueHoldConfig, QueuePlan, TransactionCookie, TransferEndpoint,
@@ -78,8 +79,26 @@ impl VoicemailAddon {
     }
 }
 
+struct RayaBranding;
+
+impl BrandingProvider for RayaBranding {
+    fn brand(&self) -> BrandContext {
+        const MARK: &str = "/static/branding/rayahq-mark.svg";
+        BrandContext {
+            site_name: "RayaHQ".into(),
+            logo_mini_url: MARK.into(),
+            favicon_url: MARK.into(),
+            login_title: "Sign in to RayaHQ".into(),
+            ..Default::default()
+        }
+    }
+}
+
 #[async_trait]
 impl Addon for VoicemailAddon {
+    fn branding(&self) -> Option<Arc<dyn BrandingProvider>> {
+        Some(Arc::new(RayaBranding))
+    }
     fn router(&self, _: AppState) -> Option<Router> {
         None
     }

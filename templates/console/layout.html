@@ -584,9 +584,14 @@
                         <img src="{{ site_logo_mini }}" alt="{{ site_name|default('RustPBX') }}" x-show="sidebarCollapsed"
                             x-cloak style="height: 2rem; width: 2rem; object-fit: contain;" />
                         {% else %}
+                        {% if site_logo_mini %}
+                        <img src="{{ site_logo_mini }}" alt="" :alt="sidebarCollapsed ? $el.dataset.siteName : ''" data-site-name="{{ site_name }}"
+                            class="h-8 w-8 shrink-0 object-contain" />
+                        {% else %}
                         <div class="h-8 w-8 rounded-lg bg-sky-600 text-white grid place-content-center font-bold">
                             {{ (site_name|default('RustPBX'))[:1] | upper }}
                         </div>
+                        {% endif %}
                         <div class="font-semibold" x-show="!sidebarCollapsed" x-transition.opacity x-cloak>
                             {{ site_name|default('RustPBX') }}</div>
                         {% endif %}
@@ -771,12 +776,6 @@
                     {% endfor %}
                     {% endif %}
                 </nav>
-                <div class="border-t border-slate-100 p-4 text-xs text-slate-500" x-show="!sidebarCollapsed"
-                    x-transition.opacity x-cloak>
-                    <a :href='"https://rustpbx.com?version={{site_version}}&edition={{edition}}&utm_source="+location.origin'
-                        target="_blank" class="underline hover:text-slate-700">{{site_name|default('RustPBX')}} -
-                        {{site_version}}</a> / <span>{{edition}}</span>
-                </div>
             </div>
         </aside>
 

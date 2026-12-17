@@ -16,6 +16,8 @@ FROM ghcr.io/restsend/rustpbx@sha256:2707982a572741c356d87ff0b785bfdd806b96b0d59
 RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
 COPY --from=pbx-build /tmp/rustpbx /app/rustpbx
 COPY --from=cipher-build /out/rustpbx-cipher /usr/local/bin/rustpbx-cipher
+COPY templates/console/layout.html templates/console/login.html /app/templates/console/
+COPY static/branding/rayahq-mark.svg /app/static/branding/rayahq-mark.svg
 COPY crates/pilot-voicemail/assets/templates /app/templates/pilot_voicemail
 COPY crates/pilot-voicemail/assets/templates /app/templates/ai_receptionist
 COPY crates/pilot-voicemail/deploy/configure.py /usr/local/lib/pilot-voicemail/configure.py
