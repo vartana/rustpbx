@@ -19,6 +19,14 @@ const MAX_TURNS: u8 = 4;
 struct Playback {
     track: String,
     path: PathBuf,
+    end: PlaybackEnd,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlaybackEnd {
+    Listen,
+    Answered,
+    Hangup,
 }
 
 impl Drop for Playback {
@@ -35,6 +43,7 @@ pub(super) struct ReceptionCall {
     queue: Option<QueueApp>,
     extensions: Option<rustpbx::proxy::proxy_call::session_hooks::SessionExtensions>,
     clarified: bool,
+    answered: bool,
     fallback: bool,
     turns: u8,
     attempted: Option<String>,
@@ -51,6 +60,7 @@ impl ReceptionCall {
             queue: None,
             extensions: None,
             clarified: false,
+            answered: false,
             fallback: false,
             turns: 0,
             attempted: None,
@@ -58,7 +68,12 @@ impl ReceptionCall {
         }
     }
 
-    async fn play(&mut self, audio: &[u8], ctrl: &mut CallController) -> Result<AppAction> {
+    async fn play(
+        &mut self,
+        audio: &[u8],
+        end: PlaybackEnd,
+        ctrl: &mut CallController,
+    ) -> Result<AppAction> {
         let path =
             std::env::temp_dir().join(format!("rustpbx-receptionist-{}.wav", Uuid::new_v4()));
         let mut file = tokio::fs::OpenOptions::new()
@@ -70,6 +85,7 @@ impl ReceptionCall {
         let mut playback = Playback {
             track: String::new(),
             path,
+            end,
         };
         file.write_all(audio).await?;
         drop(file);
@@ -93,7 +109,46 @@ impl ReceptionCall {
         if published.fallback.is_empty() {
             return Ok(hangup());
         }
-        self.play(&published.fallback, ctrl).await
+        self.play(&published.fallback, PlaybackEnd::Listen, ctrl)
+            .await
+    }
+
+    async fn play_prompt(
+        &mut self,
+        text: &str,
+        cached: &[u8],
+        end: PlaybackEnd,
+        ctrl: &mut CallController,
+    ) -> Result<Option<AppAction>> {
+        if text.trim().is_empty() {
+            return Ok(None);
+        }
+        if !cached.is_empty() {
+            return self.play(cached, end, ctrl).await.map(Some);
+        }
+        // Profiles saved before conversation settings have no cached audio.
+        let audio = self
+            .runtime
+            .speech
+            .synthesize(&self.published.profile.voice_id, text)
+            .await;
+        match audio {
+            Ok(audio) => self.play(&audio, end, ctrl).await.map(Some),
+            Err(_) => Ok(None),
+        }
+    }
+
+    async fn goodbye(&mut self, ctrl: &mut CallController) -> Result<AppAction> {
+        self.listener.take();
+        let published = self.published.clone();
+        self.play_prompt(
+            &published.profile.conversation.goodbye,
+            &published.goodbye,
+            PlaybackEnd::Hangup,
+            ctrl,
+        )
+        .await
+        .map(|action| action.unwrap_or_else(hangup))
     }
 
     async fn dial(
@@ -189,7 +244,11 @@ impl ReceptionCall {
         ctx: &ApplicationContext,
     ) -> Result<AppAction> {
         if self.turns >= MAX_TURNS {
-            return self.start_fallback(ctrl).await;
+            return if self.answered {
+                self.goodbye(ctrl).await
+            } else {
+                self.start_fallback(ctrl).await
+            };
         }
         self.turns += 1;
         let media = ctx
@@ -202,10 +261,16 @@ impl ReceptionCall {
         };
         let wav = tokio::select! {
             _ = media.cancelled() => return Ok(AppAction::Exit),
-            wav = capture::listen(&media) => wav,
+            wav = capture::listen(
+                &media,
+                Duration::from_secs(u64::from(self.published.profile.conversation.silence_seconds)),
+            ) => wav,
         };
-        let Ok(Some(wav)) = wav else {
-            return self.start_fallback(ctrl).await;
+        let wav = match wav {
+            Ok(capture::Capture::Speech(wav)) => wav,
+            Ok(capture::Capture::Ended) => return Ok(AppAction::Exit),
+            Ok(capture::Capture::Silence) if self.answered => return self.goodbye(ctrl).await,
+            _ => return self.start_fallback(ctrl).await,
         };
         let transcript = tokio::select! {
             _ = media.cancelled() => return Ok(AppAction::Exit),
@@ -214,26 +279,33 @@ impl ReceptionCall {
         let Ok(transcript) = transcript else {
             return self.start_fallback(ctrl).await;
         };
+        if self.answered && super::policy::caller_finished(&transcript) {
+            return self.goodbye(ctrl).await;
+        }
         let published = self.published.clone();
-        let reply = match published
-            .profile
-            .decide(&transcript, chrono::Utc::now(), self.clarified)
-        {
-            Decision::Route(id) => return self.dial(id, ctrl, ctx).await,
-            Decision::Answer(answer) => answer,
-            Decision::Clarify => {
-                self.clarified = true;
-                "Please say the name, extension, or department you want to reach.".into()
-            }
-            Decision::Fallback => return self.start_fallback(ctrl).await,
-        };
+        let (reply, end) =
+            match published
+                .profile
+                .decide(&transcript, chrono::Utc::now(), self.clarified)
+            {
+                Decision::Route(id) => return self.dial(id, ctrl, ctx).await,
+                Decision::Answer(answer) => (answer, PlaybackEnd::Answered),
+                Decision::Clarify => {
+                    self.clarified = true;
+                    (
+                        "Please say the name, extension, or department you want to reach.".into(),
+                        PlaybackEnd::Listen,
+                    )
+                }
+                Decision::Fallback => return self.start_fallback(ctrl).await,
+            };
         drop(transcript);
         let audio = tokio::select! {
             _ = media.cancelled() => return Ok(AppAction::Exit),
             result = self.runtime.speech.synthesize(&published.profile.voice_id, &reply) => result,
         };
         match audio {
-            Ok(audio) => self.play(&audio, ctrl).await,
+            Ok(audio) => self.play(&audio, end, ctrl).await,
             Err(_) => self.start_fallback(ctrl).await,
         }
     }
@@ -278,7 +350,8 @@ impl CallApp for ReceptionCall {
             return self.start_fallback(ctrl).await;
         }
         let published = self.published.clone();
-        self.play(&published.greeting, ctrl).await
+        self.play(&published.greeting, PlaybackEnd::Listen, ctrl)
+            .await
     }
 
     async fn on_audio_complete(
@@ -299,13 +372,34 @@ impl CallApp for ReceptionCall {
             return Ok(AppAction::Continue);
         }
         ctrl.cancel_timeout(PLAYBACK_TIMEOUT);
-        self.playback.take();
+        let end = self.playback.take().expect("matching playback").end;
+        if end == PlaybackEnd::Hangup {
+            return Ok(hangup());
+        }
         if self.fallback {
             let id = self.published.profile.fallback_id.clone();
             if id.is_empty() {
                 return Ok(hangup());
             }
             return self.dial(&id, ctrl, ctx).await;
+        }
+        if end == PlaybackEnd::Answered {
+            self.answered = true;
+            if self.turns >= MAX_TURNS {
+                return self.goodbye(ctrl).await;
+            }
+            let published = self.published.clone();
+            if let Some(action) = self
+                .play_prompt(
+                    &published.profile.conversation.follow_up,
+                    &published.follow_up,
+                    PlaybackEnd::Listen,
+                    ctrl,
+                )
+                .await?
+            {
+                return Ok(action);
+            }
         }
         self.interaction(ctrl, ctx).await
     }
@@ -335,7 +429,13 @@ impl CallApp for ReceptionCall {
         }
         if id == PLAYBACK_TIMEOUT {
             let _ = ctrl.stop_audio().await;
-            self.playback.take();
+            if self
+                .playback
+                .take()
+                .is_some_and(|playback| playback.end == PlaybackEnd::Hangup)
+            {
+                return Ok(hangup());
+            }
             return self.start_fallback(ctrl).await;
         }
         Ok(AppAction::Continue)

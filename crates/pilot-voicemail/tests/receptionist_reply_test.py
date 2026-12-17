@@ -41,7 +41,7 @@ def captured_call(lab, question):
     caller = Phone(lab, "9910", lab.password, audio_wav=narrowband_speech(question))
     try:
         caller.dial("9888")
-        wait_until(lambda: "session closed" in caller.events(), timeout=24, label="fact reply and fallback")
+        wait_until(lambda: "session closed" in caller.events(), timeout=24, label="fact reply and goodbye")
 
         def finalized():
             data = caller.rx.read_bytes()
@@ -85,10 +85,15 @@ def main():
             settings.update(
                 greeting="How can I help?",
                 fallback_id="",
-                fallback_message="Goodbye.",
+                fallback_message="I could not complete your request.",
                 address="Our office is at 123 Main Street in Phoenix, Arizona.",
             )
-            lab.http("/api/ai-receptionist", "PUT", settings, 204)
+            settings["conversation"] = {
+                "follow_up": "What else can I help with?",
+                "silence_seconds": 3,
+                "goodbye": "Thanks for testing. Goodbye.",
+            }
+            lab.http("/api/ai-receptionist", "PUT", settings, 204, timeout=40)
             for _ in range(repeat):
                 for question, expected in (
                     ("Please tell me your office address", (("mainstreet",), ("phoenix",))),
@@ -97,11 +102,30 @@ def main():
                     sent, (rate, samples) = captured_call(lab, question)
                     end_of_speech = sounding_spans(*sent)[-1][1]
                     received = sounding_spans(rate, samples)
-                    assert len(received) == 3, "Expected a greeting, a spoken reply, and the goodbye"
-                    start, end = received[1]
+                    assert len(received) >= 3, "Expected greeting, answer, follow-up and goodbye"
+                    # A voice can pause between “Thanks for testing” and “Goodbye.”
+                    # Find the last long gap before the closing speech.
+                    silence_gaps = [
+                        (left[1], right[0])
+                        for left, right in zip(received[1:], received[2:])
+                        if right[0] - left[1] >= 2.7
+                    ]
+                    assert silence_gaps, "Expected the configured three-second silence timeout"
+                    end, farewell_start = silence_gaps[-1]
+                    start = received[1][0]
                     low = int(max(0, start - 0.15) * rate)
                     high = int((end + 0.15) * rate)
-                    check_spoken_reply(endpoint, token, expected, rate, samples[low:high])
+                    check_spoken_reply(endpoint, token, expected + (("elsecanihelp",),), rate, samples[low:high])
+                    farewell_end = received[-1][1]
+                    assert farewell_start - end <= 4.5, (
+                        f"Expected the configured three-second silence timeout, got {farewell_start - end:.2f}s"
+                    )
+                    goodbye_low = int(max(0, farewell_start - 0.15) * rate)
+                    goodbye_high = int((farewell_end + 0.15) * rate)
+                    check_spoken_reply(
+                        endpoint, token, (("thanksfortesting",), ("goodbye",)),
+                        rate, samples[goodbye_low:goodbye_high],
+                    )
                     assert start > end_of_speech
                     latencies.append(round(1000 * (start - end_of_speech)))
         finally:

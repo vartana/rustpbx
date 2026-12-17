@@ -176,6 +176,72 @@ site_name | default('RustPBX') }}{% endblock %} {% block js_ext %}{% include
           ></p>
           <audio id="voice-preview" controls class="mt-3 w-full" hidden></audio>
         </div>
+        <section
+          class="conversation-settings rounded-box border border-base-300 p-4"
+          aria-labelledby="conversation-title"
+        >
+          <h3 id="conversation-title" class="font-semibold">Conversation</h3>
+          <label class="form-control">
+            <span class="label-text font-medium"
+              >Follow-up after an answer</span
+            >
+            <textarea
+              id="conversation-follow-up"
+              class="textarea textarea-bordered"
+              rows="2"
+              maxlength="400"
+              aria-describedby="conversation-follow-up-help"
+              disabled
+            ></textarea>
+          </label>
+          <p
+            id="conversation-follow-up-help"
+            class="text-sm text-base-content/65"
+          >
+            Leave blank to listen for another request without a prompt.
+          </p>
+          <label class="form-control">
+            <span class="label-text font-medium"
+              >Silence timeout (seconds)</span
+            >
+            <input
+              id="conversation-silence"
+              class="input input-bordered"
+              type="number"
+              min="2"
+              max="20"
+              step="1"
+              aria-describedby="conversation-silence-help"
+              required
+              disabled
+            />
+          </label>
+          <p
+            id="conversation-silence-help"
+            class="text-sm text-base-content/65"
+          >
+            How long to wait for the caller to start speaking. After an answer,
+            silence ends the call politely.
+          </p>
+          <label class="form-control">
+            <span class="label-text font-medium">Goodbye</span>
+            <textarea
+              id="conversation-goodbye"
+              class="textarea textarea-bordered"
+              rows="2"
+              maxlength="400"
+              aria-describedby="conversation-goodbye-help"
+              disabled
+            ></textarea>
+          </label>
+          <p
+            id="conversation-goodbye-help"
+            class="text-sm text-base-content/65"
+          >
+            Played when the caller is done or stays silent after an answer.
+            Leave blank to end quietly.
+          </p>
+        </section>
       </div>
       <div
         id="panel-answers"
@@ -672,6 +738,10 @@ site_name | default('RustPBX') }}{% endblock %} {% block js_ext %}{% include
         $('voice-id').value = voice
       }
       $('fallback-message').value = profile.fallback_message || ''
+      $('conversation-follow-up').value = profile.conversation?.follow_up ?? ''
+      $('conversation-silence').value =
+        profile.conversation?.silence_seconds ?? 6
+      $('conversation-goodbye').value = profile.conversation?.goodbye ?? ''
       const hours = profile.hours || {}
       $('timezone').value = hours.timezone || ''
       $('hours').value = hours.business || ''
@@ -713,6 +783,11 @@ site_name | default('RustPBX') }}{% endblock %} {% block js_ext %}{% include
         destinations,
         fallback_id: $('fallback-id').value,
         fallback_message: $('fallback-message').value.trim(),
+        conversation: {
+          follow_up: $('conversation-follow-up').value.trim(),
+          silence_seconds: $('conversation-silence').valueAsNumber,
+          goodbye: $('conversation-goodbye').value.trim(),
+        },
         hours: {
           timezone: $('timezone').value.trim(),
           business: $('hours').value.trim(),
@@ -906,6 +981,9 @@ site_name | default('RustPBX') }}{% endblock %} {% block js_ext %}{% include
       'greeting',
       'voice-id',
       'fallback-message',
+      'conversation-follow-up',
+      'conversation-silence',
+      'conversation-goodbye',
       'fallback-id',
       'timezone',
       'hours',

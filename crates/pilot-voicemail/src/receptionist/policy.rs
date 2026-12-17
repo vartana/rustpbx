@@ -13,9 +13,28 @@ pub(super) struct Profile {
     pub(super) destinations: Vec<Destination>,
     pub(super) fallback_id: String,
     pub(super) fallback_message: String,
+    pub(super) conversation: Conversation,
     pub(super) hours: Hours,
     pub(super) address: String,
     pub(super) qa: Vec<Answer>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Conversation {
+    pub(super) follow_up: String,
+    pub(super) silence_seconds: u8,
+    pub(super) goodbye: String,
+}
+
+impl Default for Conversation {
+    fn default() -> Self {
+        Self {
+            follow_up: "What else can I help with?".into(),
+            silence_seconds: 6,
+            goodbye: "Thanks for calling. Goodbye.".into(),
+        }
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -66,6 +85,19 @@ fn words(value: &str) -> Vec<String> {
         .filter(|word| !word.is_empty())
         .map(str::to_lowercase)
         .collect()
+}
+
+pub(super) fn caller_finished(transcript: &str) -> bool {
+    matches!(
+        words(transcript).join(" ").as_str(),
+        "no" | "no thanks"
+            | "no thank you"
+            | "nothing else"
+            | "that s all"
+            | "thats all"
+            | "goodbye"
+            | "bye"
+    )
 }
 
 fn has(tokens: &[String], phrase: &str) -> bool {
@@ -159,6 +191,14 @@ impl Hours {
 impl Profile {
     pub(super) fn validate(&self) -> Result<()> {
         ensure!(
+            (2..=20).contains(&self.conversation.silence_seconds),
+            "silence timeout must be between 2 and 20 seconds"
+        );
+        ensure!(
+            self.conversation.follow_up.len() <= 400 && self.conversation.goodbye.len() <= 400,
+            "follow-up and goodbye must each be 400 bytes or shorter"
+        );
+        ensure!(
             self.destinations.len() <= 32 && self.qa.len() <= 40 && self.hours.holidays.len() <= 60,
             "too many receptionist options"
         );
@@ -237,11 +277,7 @@ impl Profile {
         clarified: bool,
     ) -> Decision<'_> {
         let tokens = words(transcript);
-        if !self.enabled
-            || tokens.is_empty()
-            || transcript.contains('@')
-            || has(&tokens, "sip")
-        {
+        if !self.enabled || tokens.is_empty() || transcript.contains('@') || has(&tokens, "sip") {
             return Decision::Fallback;
         }
         if let Some(answer) = self
@@ -413,6 +449,18 @@ fn spoken_digits(extension: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_profiles_get_conversation_defaults() {
+        let mut profile: Profile = serde_json::from_str("{}").unwrap();
+        assert_eq!(profile.conversation.silence_seconds, 6);
+        assert_eq!(profile.conversation.follow_up, "What else can I help with?");
+        assert_eq!(profile.conversation.goodbye, "Thanks for calling. Goodbye.");
+        assert!(profile.validate().is_ok());
+
+        profile.conversation.silence_seconds = 21;
+        assert!(profile.validate().is_err());
+    }
 
     #[test]
     fn only_approved_destinations_and_facts() {

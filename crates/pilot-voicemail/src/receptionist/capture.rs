@@ -2,31 +2,39 @@ use rustpbx::call::app::ApplicationMedia;
 use std::time::Duration;
 use tokio::time::{Instant, timeout_at};
 
-const LEADING: Duration = Duration::from_secs(4);
 const TRAILING: Duration = Duration::from_millis(650);
 const MAX_UTTERANCE: Duration = Duration::from_secs(12);
 const ONSET: Duration = Duration::from_millis(40);
 
-pub(super) async fn listen(media: &ApplicationMedia) -> anyhow::Result<Option<Vec<u8>>> {
+pub(super) enum Capture {
+    Speech(Vec<u8>),
+    Silence,
+    Ended,
+}
+
+pub(super) async fn listen(
+    media: &ApplicationMedia,
+    silence_timeout: Duration,
+) -> anyhow::Result<Capture> {
     let mut stream = media.caller_pcm()?;
     let rate = stream.sample_rate();
     let started = Instant::now();
-    let hard_stop = started + MAX_UTTERANCE;
     let onset_samples = (f64::from(rate) * ONSET.as_secs_f64()) as usize;
     let maximum_samples = (f64::from(rate) * MAX_UTTERANCE.as_secs_f64()) as usize;
     let mut audio = Vec::new();
     let mut sounding = 0;
     let mut heard = false;
     let mut last_sound = started;
+    let mut utterance_end = started;
     loop {
         let deadline = if heard {
-            last_sound + TRAILING
+            (last_sound + TRAILING).min(utterance_end)
         } else {
-            started + LEADING
+            started + silence_timeout
         };
-        let frame = match timeout_at(deadline.min(hard_stop), stream.recv()).await {
+        let frame = match timeout_at(deadline, stream.recv()).await {
             Ok(Some(frame)) => frame,
-            Ok(None) => return Ok(None),
+            Ok(None) => return Ok(Capture::Ended),
             Err(_) => break,
         };
         let samples = &frame.frame.samples;
@@ -34,6 +42,9 @@ pub(super) async fn listen(media: &ApplicationMedia) -> anyhow::Result<Option<Ve
         if speech {
             sounding += samples.len();
             if sounding >= onset_samples {
+                if !heard {
+                    utterance_end = Instant::now() + MAX_UTTERANCE;
+                }
                 heard = true;
                 last_sound = Instant::now();
             }
@@ -46,7 +57,11 @@ pub(super) async fn listen(media: &ApplicationMedia) -> anyhow::Result<Option<Ve
             audio.extend(samples.iter().take(remaining));
         }
     }
-    Ok(heard.then(|| pcm_wav(&audio, rate)))
+    Ok(if heard {
+        Capture::Speech(pcm_wav(&audio, rate))
+    } else {
+        Capture::Silence
+    })
 }
 
 fn energy(samples: &[i16]) -> f64 {

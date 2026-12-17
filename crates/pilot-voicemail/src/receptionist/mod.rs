@@ -50,6 +50,10 @@ struct Published {
     greeting: Vec<u8>,
     #[serde(default)]
     fallback: Vec<u8>,
+    #[serde(default)]
+    follow_up: Vec<u8>,
+    #[serde(default)]
+    goodbye: Vec<u8>,
 }
 
 struct Runtime {
@@ -95,6 +99,19 @@ impl Runtime {
                 .speech
                 .synthesize(&next.profile.voice_id, &next.profile.fallback_message)
                 .await?;
+            let conversation = &next.profile.conversation;
+            if !conversation.follow_up.trim().is_empty() {
+                next.follow_up = self
+                    .speech
+                    .synthesize(&next.profile.voice_id, &conversation.follow_up)
+                    .await?;
+            }
+            if !conversation.goodbye.trim().is_empty() {
+                next.goodbye = self
+                    .speech
+                    .synthesize(&next.profile.voice_id, &conversation.goodbye)
+                    .await?;
+            }
         }
 
         let bytes = serde_json::to_vec(&next)?;

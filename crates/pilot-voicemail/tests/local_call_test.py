@@ -286,7 +286,7 @@ allow_registration = false
             "logged in admin must see the inbox and the RustPBX sidebar"
         )
 
-    def http(self, path, method="GET", data=None, expected=200, csrf=True, anonymous=False):
+    def http(self, path, method="GET", data=None, expected=200, csrf=True, anonymous=False, timeout=5):
         if isinstance(data, dict):
             data = json.dumps(data).encode()
             headers = {"Content-Type": "application/json"}
@@ -301,7 +301,7 @@ allow_registration = false
         else:
             opener = self.web
         try:
-            response = opener.open(req, timeout=5)
+            response = opener.open(req, timeout=timeout)
         except urllib.error.HTTPError as error:
             response = error
         with response:
@@ -371,7 +371,7 @@ allow_registration = false
         return new[0]["id"] if len(new) == len(initial[key]["messages"]) + 1 else None
 
 
-def assert_received_tones(caller, tones):
+def assert_received_tones(caller, tones, absent=()):
     def closed_capture():
         # The client logs call closure before its audio thread finalizes the WAV.
         data = caller.rx.read_bytes()
@@ -384,10 +384,21 @@ def assert_received_tones(caller, tones):
         rate = sound.getframerate()
         samples = array.array("h", sound.readframes(sound.getnframes()))
     width = rate // 10
+    def first_heard(tone):
+        for index in range(0, len(samples) - width, width // 2):
+            block = samples[index:index + width]
+            if tone_energy(block, rate, tone) > max(0.4 * width * sum(v * v for v in block), 1e10):
+                return index / rate
+        return None
+
+    positions = []
     for tone in tones:
-        blocks = (samples[i:i + width] for i in range(0, len(samples) - width, width // 2))
-        assert any(tone_energy(block, rate, tone) > max(0.4 * width * sum(v * v for v in block), 1e10)
-                   for block in blocks), f"Caller did not receive the {tone} Hz tone"
+        at = first_heard(tone)
+        assert at is not None, f"Caller did not receive the {tone} Hz tone"
+        positions.append(at)
+    for tone in absent:
+        assert first_heard(tone) is None, f"Caller unexpectedly received the {tone} Hz tone"
+    return positions
 
 
 def greeting_fixture(tone):

@@ -33,6 +33,10 @@ RESPONSES = {
     "I can connect you to our operator.": 1320,
     "123 Main Street": 1535,
     "Every day, 12:00 AM to 11:59 PM.": 1700,
+    "What else can I help with?": 1800,
+    "Thanks for calling. Goodbye.": 1900,
+    "Any other questions?": 1810,
+    "Thanks for testing. Goodbye.": 1910,
 }
 
 
@@ -159,12 +163,22 @@ def transfer(lab, tone, recipient, fallback=False, speech=None, real_tts=False):
         caller.close()
 
 
-def facts(lab, tone, answer_tone):
+def facts(lab, tone, answer_tone, follow_up_tone=1800, goodbye_tone=1900, silence_seconds=6):
     caller = Phone(lab, "9910", lab.password, pattern="TTTSSSSSSSS", tone_hz=tone)
     try:
         caller.dial("9888")
-        wait_until(lambda: "session closed" in caller.events(), timeout=17, label="fact reply and bounded silence fallback")
-        assert_received_tones(caller, (1190, answer_tone, 1320))
+        wait_until(
+            lambda: "session closed" in caller.events(),
+            timeout=12 + silence_seconds,
+            label="fact reply, follow-up and goodbye",
+        )
+        greeting, answer, follow_up, goodbye = assert_received_tones(
+            caller, (1190, answer_tone, follow_up_tone, goodbye_tone), absent=(1320,)
+        )
+        assert greeting < answer < follow_up < goodbye, "caller prompts played out of order"
+        assert silence_seconds + 0.65 <= goodbye - follow_up <= silence_seconds + 1.75, (
+            f"unexpected wait through the one-second follow-up and silence: {goodbye - follow_up:.2f}s"
+        )
     finally:
         caller.close()
 
@@ -249,7 +263,7 @@ def main():
             if real:
                 # A failed recognition must not ring 9901 by way of the fallback.
                 settings["fallback_id"] = ""
-            lab.http(path, "PUT", settings, 204)
+            lab.http(path, "PUT", settings, 204, timeout=40 if real else 5)
             alex = Phone(lab, "9901", lab.password)
             if real:
                 transfer(lab, 460, alex, speech=narrowband_speech(UTTERANCES[460]), real_tts=True)
@@ -283,6 +297,14 @@ def main():
             alex.close()
             facts(lab, 620, 1535)
             facts(lab, 680, 1700)
+            settings["conversation"] = {
+                "follow_up": "Any other questions?",
+                "silence_seconds": 3,
+                "goodbye": "Thanks for testing. Goodbye.",
+            }
+            lab.http(path, "PUT", settings, 204)
+            assert json.loads(lab.http(path))["profile"]["conversation"] == settings["conversation"]
+            facts(lab, 620, 1535, follow_up_tone=1810, goodbye_tone=1910, silence_seconds=3)
             print("Synthetic receptionist calls passed: preview, extension, queue, offline and service fallback, address and hours")
         except Exception:
             print(lab.log.read_text(errors="replace")[-12000:])
