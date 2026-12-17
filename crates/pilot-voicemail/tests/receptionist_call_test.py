@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Isolated Baresip/SRTP calls through the PBX with a loopback speech test double."""
+"""Isolated Baresip/SRTP calls through the PBX with real or simulated local speech services."""
 
 import array
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -94,7 +94,7 @@ class Speech(BaseHTTPRequestHandler):
         self.reply(200, json.dumps({"text": UTTERANCES[tone]}).encode())
 
 
-def configure(lab, service):
+def configure(lab, speech_endpoint):
     text = lab.path.read_text().replace('addons = ["pilot_voicemail"]', 'addons = ["pilot_voicemail", "ai_receptionist"]')
     text = text.replace("[[proxy.routes]]", '''
 [[proxy.routes]]
@@ -115,16 +115,16 @@ strategy = {{ mode = "parallel", targets = [{{ uri = "sip:9902@localhost" }}] }}
 
 [addons.ai_receptionist]
 storage_dir = "{lab.root}/receptionist"
-speech_endpoint = "http://127.0.0.1:{service.server_port}"
+speech_endpoint = "{speech_endpoint}"
 '''
     lab.path.write_text(text)
 
 
-def profile():
+def profile(voice_id="test-voice"):
     return {
         "enabled": True,
         "greeting": "Hello, how may I direct your call?",
-        "voice_id": "test-voice",
+        "voice_id": voice_id,
         "destinations": [
             {"id": "alex", "label": "Alex", "target": {"extension": "9901"}},
             {"id": "jo", "label": "Jo", "target": {"extension": "9902"}},
@@ -140,7 +140,7 @@ def profile():
     }
 
 
-def transfer(lab, tone, recipient, fallback=False, speech=None):
+def transfer(lab, tone, recipient, fallback=False, speech=None, real_tts=False):
     caller = Phone(lab, "9910", lab.password, pattern="TTTSS", tone_hz=tone, audio_wav=speech)
     offset = len(recipient.events())
     try:
@@ -149,8 +149,11 @@ def transfer(lab, tone, recipient, fallback=False, speech=None):
         recipient.command("accept")
         wait_until(lambda: "Call established" in recipient.events(offset), label="approved leg answers")
         caller.command("hangup")
-        expected = (1190, 1320) if fallback else (1190,)
-        assert_received_tones(caller, expected)
+        if real_tts:
+            assert_audible_capture(caller)
+        else:
+            expected = (1190, 1320) if fallback else (1190,)
+            assert_received_tones(caller, expected)
     finally:
         caller.close()
 
@@ -165,36 +168,89 @@ def facts(lab, tone, answer_tone):
         caller.close()
 
 
+def assert_audible_capture(caller):
+    """Check that the real TTS greeting reached the caller without assuming its waveform."""
+    def closed_capture():
+        data = caller.rx.read_bytes()
+        return data if len(data) > 44 and int.from_bytes(data[4:8], "little") + 8 == len(data) else None
+
+    capture = wait_until(closed_capture, timeout=4, label="caller audio finalization")
+    with wave.open(io.BytesIO(capture), "rb") as sound:
+        samples = array.array("h", sound.readframes(sound.getnframes()))
+    assert samples and max(abs(sample) for sample in samples) > 300, "caller did not capture audible real TTS"
+
+
+def real_http_settings():
+    endpoint = os.getenv("RECEPTIONIST_REAL_HTTP_URL")
+    token = os.getenv("RECEPTIONIST_REAL_HTTP_TOKEN")
+    if not endpoint:
+        assert not token, "RECEPTIONIST_REAL_HTTP_TOKEN requires RECEPTIONIST_REAL_HTTP_URL"
+        return None
+    parsed = urllib.parse.urlsplit(endpoint)
+    assert parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "::1", "localhost"}, (
+        "RECEPTIONIST_REAL_HTTP_URL must be an http loopback URL base"
+    )
+    assert not parsed.username and not parsed.password and parsed.path in {"", "/"} and not parsed.query and not parsed.fragment, (
+        "RECEPTIONIST_REAL_HTTP_URL must be a URL base without credentials, path, query, or fragment"
+    )
+    assert token, "RECEPTIONIST_REAL_HTTP_TOKEN is required with RECEPTIONIST_REAL_HTTP_URL"
+    return endpoint.rstrip("/"), token
+
+
 def main():
-    service = ThreadingHTTPServer(("127.0.0.1", 0), Speech)
-    service.token = secrets.token_hex(32)
-    service.fail = False
-    service.parakeet_url = os.getenv("PARAKEET_HTTP_URL")
-    if service.parakeet_url:
+    real = real_http_settings()
+    parakeet_url = os.getenv("PARAKEET_HTTP_URL")
+    assert not (real and parakeet_url), "Real PocketTTS mode and Parakeet proxy mode are separate test modes"
+    service = None
+    if not real:
+        service = ThreadingHTTPServer(("127.0.0.1", 0), Speech)
+        service.token = secrets.token_hex(32)
+        service.fail = False
+        service.parakeet_url = parakeet_url
+    if parakeet_url:
         endpoint = urllib.parse.urlsplit(service.parakeet_url)
         assert endpoint.scheme == "http" and endpoint.hostname == "127.0.0.1" and endpoint.path == "/transcribe", (
             "Real Parakeet mode requires the local loopback /transcribe endpoint"
         )
-    service.parakeet_timeout = float(os.getenv("PARAKEET_HTTP_TIMEOUT", "15"))
+    if service:
+        service.parakeet_timeout = float(os.getenv("PARAKEET_HTTP_TIMEOUT", "15"))
     authorization = os.getenv("PARAKEET_HTTP_AUTH")
     token = os.getenv("PARAKEET_HTTP_TOKEN")
     assert not (authorization and token), "Set only PARAKEET_HTTP_AUTH or PARAKEET_HTTP_TOKEN"
-    service.parakeet_headers = {"Authorization": authorization or f"Bearer {token}"} if (authorization or token) else {}
-    os.environ["AI_RECEPTIONIST_SPEECH_TOKEN"] = service.token
+    if service:
+        service.parakeet_headers = {"Authorization": authorization or f"Bearer {token}"} if (authorization or token) else {}
+    previous_token = os.environ.get("AI_RECEPTIONIST_SPEECH_TOKEN")
+    os.environ["AI_RECEPTIONIST_SPEECH_TOKEN"] = real[1] if real else service.token
     with tempfile.TemporaryDirectory(prefix="rustpbx-receptionist-") as temp:
         lab = Lab(Path(temp))
-        threading.Thread(target=service.serve_forever, daemon=True).start()
+        if service:
+            threading.Thread(target=service.serve_forever, daemon=True).start()
         try:
-            configure(lab, service)
+            configure(lab, real[0] if real else f"http://127.0.0.1:{service.server_port}")
             lab.start(create_admin=True)
             for ext in ("9901", "9902"):
                 lab.http("/api/extensions", "PUT", {"extension": ext, "display_name": ext})
             path = "/api/ai-receptionist"
             assert b"AI Receptionist" in lab.http("/console/ai-receptionist")
             assert json.loads(lab.http(path))["profile"]["enabled"] is False
-            assert lab.http(path + "/preview", "POST", {"voice_id": "test-voice", "text": profile()["greeting"]})[:4] == b"RIFF"
-            lab.http(path, "PUT", profile(), 204)
+            voice_id = "__pockettts_default__" if real else "test-voice"
+            state = json.loads(lab.http(path))
+            if real:
+                assert any(voice["id"] == voice_id for voice in state["voices"]), (
+                    "real adapter voices picker did not offer __pockettts_default__"
+                )
+            greeting = profile(voice_id)["greeting"]
+            assert lab.http(path + "/preview", "POST", {"voice_id": voice_id, "text": greeting})[:4] == b"RIFF"
+            lab.http(path, "PUT", profile(voice_id), 204)
             alex = Phone(lab, "9901", lab.password)
+            if real:
+                transfer(lab, 460, alex, speech=narrowband_speech(UTTERANCES[460]), real_tts=True)
+                jo = Phone(lab, "9902", lab.password)
+                transfer(lab, 520, jo, speech=narrowband_speech(UTTERANCES[520]), real_tts=True)
+                jo.close()
+                alex.close()
+                print("Real PocketTTS + Parakeet calls passed: exact preview RIFF, extension 9901 and billing queue to 9902 rang and answered", flush=True)
+                return
             if service.parakeet_url:
                 # The loopback service still supplies deterministic TTS; only
                 # /transcribe is proxied to the caller's local Parakeet HTTP endpoint.
@@ -225,8 +281,13 @@ def main():
             raise
         finally:
             lab.close()
-            service.shutdown()
-            service.server_close()
+            if service:
+                service.shutdown()
+                service.server_close()
+            if previous_token is None:
+                os.environ.pop("AI_RECEPTIONIST_SPEECH_TOKEN", None)
+            else:
+                os.environ["AI_RECEPTIONIST_SPEECH_TOKEN"] = previous_token
 
 
 if __name__ == "__main__":

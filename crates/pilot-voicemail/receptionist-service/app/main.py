@@ -117,7 +117,7 @@ async def readiness(authorization: str | None = Header(default=None)):
     response.raise_for_status()
     profiles = response.json()
     status = {
-        "voices_available": isinstance(profiles, list) and bool(profiles),
+        "voices_available": bool(selectable_voices(profiles, app.state.settings.voice_engine)),
         "transcription_verified": app.state.transcription_verified,
         "synthesis_verified": app.state.synthesis_verified,
     }
@@ -133,15 +133,29 @@ async def read_bounded(response: httpx.Response, limit: int) -> bytes:
     return bytes(payload)
 
 
+POCKETTTS_DEFAULT_VOICE = "__pockettts_default__"
+
+
+def selectable_voices(profiles, engine: str):
+    if not isinstance(profiles, list):
+        raise HTTPException(status_code=503, detail="speech backend returned invalid profiles")
+    voices = [
+        {"id": str(item["id"]), "name": str(item["name"])}
+        for item in profiles
+        if isinstance(item, dict) and item.get("id") and item.get("name")
+        and item["id"] != POCKETTTS_DEFAULT_VOICE
+    ]
+    if engine == "pockettts":
+        voices.insert(0, {"id": POCKETTTS_DEFAULT_VOICE, "name": "PocketTTS built-in voice"})
+    return voices
+
+
 @app.get("/voices")
 async def voices(authorization: str | None = Header(default=None)):
     _authorized(authorization, app.state.settings)
     response = await app.state.client.get(f"{app.state.settings.voice_url}/profiles")
     response.raise_for_status()
-    profiles = response.json()
-    if not isinstance(profiles, list):
-        raise HTTPException(status_code=503, detail="speech backend returned invalid profiles")
-    return [{"id": str(item["id"]), "name": str(item["name"])} for item in profiles if isinstance(item, dict) and item.get("id") and item.get("name")]
+    return selectable_voices(response.json(), app.state.settings.voice_engine)
 
 
 @app.post("/synthesize", response_class=Response)
@@ -153,6 +167,10 @@ async def synthesize(body: SynthesizeRequest, authorization: str | None = Header
     if app.state.synthesis.locked():
         raise HTTPException(status_code=503, detail="synthesis at capacity")
     form = {"text": body.text, "profile_id": body.voice_id, "wav_bits": "16", "max_chunk_chars": "0"}
+    if body.voice_id == POCKETTTS_DEFAULT_VOICE:
+        if settings.voice_engine != "pockettts":
+            raise HTTPException(status_code=422, detail="PocketTTS built-in voice is disabled")
+        del form["profile_id"]
     if settings.voice_engine:
         form["engine"] = settings.voice_engine
     async with app.state.synthesis:

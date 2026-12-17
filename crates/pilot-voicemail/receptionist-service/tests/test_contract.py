@@ -46,6 +46,26 @@ def test_voices_adapts_real_voicestudio_profiles(client):
     assert client.get("/voices", headers=AUTH).json() == [{"id": "clinic_voice", "name": "Clinic Voice"}]
 
 
+def test_pockettts_builtin_and_saved_voices_share_the_picker(client):
+    from dataclasses import replace
+
+    client.app.state.settings = replace(client.app.state.settings, voice_engine="pockettts")
+
+    def upstream(request):
+        if request.url.path == "/profiles":
+            return httpx.Response(200, json=[{"id": "clinic_voice", "name": "Clinic Voice"}])
+        assert request.url.path == "/generate"
+        assert b"engine=pockettts" in request.content
+        assert b"profile_id=" not in request.content
+        return httpx.Response(200, content=wav_bytes())
+
+    client.app.state.client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+    voices = client.get("/voices", headers=AUTH).json()
+    assert [voice["id"] for voice in voices] == ["__pockettts_default__", "clinic_voice"]
+    result = client.post("/synthesize", headers=AUTH, json={"voice_id": voices[0]["id"], "text": "Hello"})
+    assert result.status_code == 200 and result.content.startswith(b"RIFF")
+
+
 def test_synthesize_uses_real_generate_form_contract(client):
     response = client.post("/synthesize", headers=AUTH, json={"voice_id": "clinic_voice", "text": "Hello"})
     assert response.status_code == 200 and response.headers["content-type"] == "audio/wav" and response.content.startswith(b"RIFF")
