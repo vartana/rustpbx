@@ -1,5 +1,5 @@
 # Build from the repository root.
-FROM rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS pbx-build
+FROM public.ecr.aws/docker/library/rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS pbx-build
 RUN apt-get update && apt-get install -y --no-install-recommends cmake pkg-config libopus-dev libssl-dev && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
 COPY . .
@@ -7,7 +7,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,targe
     cargo build --locked --release -p pilot-voicemail && \
     install -m 0755 target/release/pilot-voicemail /tmp/rustpbx && strip /tmp/rustpbx
 
-FROM golang:1.26-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS cipher-build
+FROM public.ecr.aws/docker/library/golang:1.26-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS cipher-build
 WORKDIR /build
 COPY crates/pilot-voicemail/deploy/cipher.go .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/rustpbx-cipher ./cipher.go
