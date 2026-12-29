@@ -561,6 +561,17 @@ default('RustPBX') }}{% endblock %}
                             </select>
                             <p class="text-xs text-sky-600">Auto: bridge when needed. Bypass: direct media. None: signalling only</p>
                         </label>
+                        <label class="flex items-start gap-3 text-sm font-medium text-slate-700">
+                            <input type="checkbox" x-model="form.outbound_plain_pcmu"
+                                aria-describedby="outbound-plain-pcmu-hint"
+                                class="mt-1 rounded border-slate-300">
+                            <span class="flex flex-col gap-1">
+                                {{ "sip_trunk_detail.field_outbound_plain_pcmu" | t }}
+                                <span id="outbound-plain-pcmu-hint" class="text-xs font-normal text-slate-500">
+                                    {{ "sip_trunk_detail.field_outbound_plain_pcmu_hint" | t }}
+                                </span>
+                            </span>
+                        </label>
                         <label class="flex flex-col gap-2 text-sm font-medium text-slate-700">
                             {{ "sip_trunk_detail.field_video_policy" | t }}
                             <select x-model="form.video_policy"
@@ -743,6 +754,7 @@ default('RustPBX') }}{% endblock %}
                 external_ip_override: '',
                 bind_ip_override: '',
                 media_mode: '',
+                outbound_plain_pcmu: false,
                 video_policy: '',
                 audio_codecs: '',
                 video_codecs: '',
@@ -839,6 +851,7 @@ default('RustPBX') }}{% endblock %}
                     this.form.external_ip_override = typeof sbc.external_ip === 'string' ? sbc.external_ip : '';
                     this.form.bind_ip_override = typeof sbc.bind_ip === 'string' ? sbc.bind_ip : '';
                     this.form.media_mode = typeof sbc.media_mode === 'string' ? sbc.media_mode : '';
+                    this.form.outbound_plain_pcmu = sbc.outbound_plain_pcmu === true;
                     this.form.video_policy = sbc.video_policy || '';
                     this.form.audio_codecs = Array.isArray(sbc.audio_codecs) ? sbc.audio_codecs.join('\n') : '';
                     this.form.video_codecs = Array.isArray(sbc.video_codecs) ? sbc.video_codecs.join('\n') : '';
@@ -1125,6 +1138,11 @@ default('RustPBX') }}{% endblock %}
                         meta.sbc.media_mode = this.form.media_mode;
                     } else {
                         delete meta.sbc.media_mode;
+                    }
+                    if (this.form.outbound_plain_pcmu) {
+                        meta.sbc.outbound_plain_pcmu = true;
+                    } else {
+                        delete meta.sbc.outbound_plain_pcmu;
                     }
                     if (this.form.network_profile) {
                         meta.sbc.profile = this.form.network_profile;
