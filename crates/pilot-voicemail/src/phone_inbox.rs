@@ -7,8 +7,9 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use constant_time_eq::constant_time_eq_32;
-use rustpbx::console::ConsoleState;
+use rustpbx::{call::user::SipUser, console::ConsoleState};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -119,16 +120,59 @@ async fn private_response(mut response: Response) -> Response {
     response
 }
 
-fn authorize(
+/// Voicemail clients send the PBX account credentials over the same HTTPS
+/// origin used for mailbox data. Existing bearer grants remain valid for
+/// clients released before account-based access.
+fn basic_credentials(headers: &HeaderMap) -> Option<(Mailbox, String)> {
+    let extension = single_header(headers, EXTENSION_HEADER)?;
+    let mailbox = Mailbox::from_key(extension)?;
+    if mailbox == Mailbox::Group {
+        return None;
+    }
+    let authorization = single_header(headers, header::AUTHORIZATION.as_str())?;
+    let (scheme, encoded) = authorization.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("Basic") || encoded.len() > 1024 {
+        return None;
+    }
+    let decoded = String::from_utf8(STANDARD.decode(encoded).ok()?).ok()?;
+    let (username, password) = decoded.split_once(':')?;
+    if username != extension || password.is_empty() || password.len() > 512 {
+        return None;
+    }
+    Some((mailbox, password.to_owned()))
+}
+
+fn matches_sip_account(user: &SipUser, mailbox: Mailbox, password: &str) -> bool {
+    user.enabled
+        && user.username == mailbox.key()
+        && user.password.as_deref().is_some_and(|expected| {
+            !expected.is_empty()
+                && constant_time_eq_32(&fingerprint(expected), &fingerprint(password))
+        })
+}
+
+async fn authorize(
     addon: &VoicemailAddon,
     headers: &HeaderMap,
 ) -> Result<(Arc<Runtime>, Mailbox), StatusCode> {
     let runtime = addon.current().ok_or(StatusCode::UNAUTHORIZED)?;
-    let account = runtime
-        .phone_grants
-        .authenticate(headers)
+    if let Some(mailbox) = runtime.phone_grants.authenticate(headers) {
+        return Ok((runtime, mailbox));
+    }
+
+    let (mailbox, password) = basic_credentials(headers).ok_or(StatusCode::UNAUTHORIZED)?;
+    let server = runtime.server.upgrade().ok_or(StatusCode::UNAUTHORIZED)?;
+    let user = server
+        .user_backend
+        .get_user(mailbox.key(), None, None)
+        .await
+        .ok()
+        .flatten()
         .ok_or(StatusCode::UNAUTHORIZED)?;
-    Ok((runtime, account))
+    if !matches_sip_account(&user, mailbox, &password) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok((runtime, mailbox))
 }
 
 fn can_read(account: Mailbox, target: Mailbox) -> bool {
@@ -139,7 +183,7 @@ async fn list(
     Extension(addon): Extension<VoicemailAddon>,
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
-    let (runtime, account) = authorize(&addon, &headers)?;
+    let (runtime, account) = authorize(&addon, &headers).await?;
     let server = runtime.server.upgrade();
     let mut mailboxes = Vec::new();
     for mailbox in Mailbox::ALL
@@ -166,7 +210,7 @@ async fn audio(
     headers: HeaderMap,
     Path((key, id)): Path<(String, Uuid)>,
 ) -> Result<Response, StatusCode> {
-    let (runtime, account) = authorize(&addon, &headers)?;
+    let (runtime, account) = authorize(&addon, &headers).await?;
     let mailbox = Mailbox::from_key(&key)
         .filter(|mailbox| can_read(account, *mailbox))
         .ok_or(StatusCode::NOT_FOUND)?;
@@ -178,6 +222,32 @@ mod tests {
     use super::*;
     use axum::body::to_bytes;
     use std::{path::PathBuf, sync::Weak};
+
+    #[test]
+    fn sip_password_is_bound_to_the_enabled_mailbox_owner() {
+        let mut headers = HeaderMap::new();
+        headers.insert(EXTENSION_HEADER, HeaderValue::from_static("9901"));
+        let encoded = STANDARD.encode("9901:example:password");
+        headers.insert(
+            header::AUTHORIZATION,
+            format!("Basic {encoded}").parse().unwrap(),
+        );
+        let (mailbox, password) = basic_credentials(&headers).unwrap();
+        assert_eq!(mailbox, Mailbox::One);
+        let mut user = SipUser {
+            username: "9901".into(),
+            enabled: true,
+            password: Some("example:password".into()),
+            ..Default::default()
+        };
+        assert!(matches_sip_account(&user, mailbox, &password));
+        assert!(!matches_sip_account(&user, mailbox, "wrong"));
+        assert!(!matches_sip_account(&user, Mailbox::Two, &password));
+        user.enabled = false;
+        assert!(!matches_sip_account(&user, mailbox, &password));
+        headers.insert(EXTENSION_HEADER, HeaderValue::from_static("9902"));
+        assert!(basic_credentials(&headers).is_none());
+    }
 
     const ONE_TOKEN: &str = "first-test-only-account-token-1234567890";
     const TWO_TOKEN: &str = "second-test-only-account-token-0987654321";
