@@ -648,16 +648,22 @@ impl SipSession {
     ) -> Result<Option<Vec<u8>>> {
         let callee_is_webrtc = Self::callee_supports_webrtc(target);
 
+        let plain_pcmu = self.outbound_plain_pcmu(target);
+        if plain_pcmu {
+            self.media_profile.path = MediaPathMode::Anchored;
+        }
+        let offer_cache_key = (callee_is_webrtc, plain_pcmu);
+
         // Transport-aware parallel-fork caching. When multiple fork
         // targets share the same transport type, reuse the cached offer so all
         // forks promise the same bound port. Regenerate when transport differs
         // (e.g. one WebRTC fork and one RTP fork).
         if let Some(cached) = &self.media.callee_offer {
-            if self.media.callee_offer_cached_webrtc == Some(callee_is_webrtc) {
+            if self.media.callee_offer_cache_key == Some(offer_cache_key) {
                 return Ok(Some(cached.clone().into_bytes()));
             }
         }
-        self.media.callee_offer_cached_webrtc = Some(callee_is_webrtc);
+        self.media.callee_offer_cache_key = Some(offer_cache_key);
 
         let caller_is_webrtc = self.is_caller_webrtc();
         let callee_sdp = if self.bypasses_local_media() && caller_is_webrtc == callee_is_webrtc {
@@ -694,7 +700,7 @@ impl SipSession {
                 self.media.caller_offer.clone()
             }
         } else {
-            Some(self.create_callee_track(callee_is_webrtc).await?)
+            Some(self.create_callee_track_for_target(callee_is_webrtc, plain_pcmu).await?)
         };
         // Custom-SDP-attribute gate: copy the caller's original custom attrs
         // into a regenerated (anchored) offer, or strip them from the
@@ -718,10 +724,13 @@ impl SipSession {
         leg_id: &str,
     ) -> Result<Option<Vec<u8>>> {
         let callee_is_webrtc = Self::callee_supports_webrtc(target);
-        let mode = self.callee_transport_mode(callee_is_webrtc);
+        let plain_pcmu = self.outbound_plain_pcmu(target);
+        let mode = self.target_transport_mode(callee_is_webrtc, plain_pcmu);
         let leg_id = crate::call::domain::LegId::from(leg_id);
 
-        let (peer, offer) = self.create_leg_peer(&leg_id, mode).await?;
+        let (peer, offer) = self
+            .create_leg_peer_with_policy(&leg_id, mode.clone(), None, plain_pcmu)
+            .await?;
         // Ensure the logical leg entry exists before setting the media peer —
         // set_media_leg/get_mut silently drops when the entry is absent, and
         // build_target_invite_option's set_transport also no-ops on missing
@@ -733,6 +742,7 @@ impl SipSession {
             );
         }
         self.attach_media_leg(&leg_id, peer);
+        self.legs.set_transport(leg_id, mode);
         // Custom-SDP-attribute gate for fork legs: same treatment as the
         // shared callee offer (copy caller attrs into the fresh offer).
         let offer = self.apply_custom_sdp_attr_policy_to_offer(offer);

@@ -110,6 +110,10 @@ pub struct TrunkConfig {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub codec: Vec<String>,
+    /// Use anchored RTP with PCMU for SIP offers sent to this trunk.
+    /// Inbound offers and the caller's transport and codec policy are independent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outbound_plain_pcmu: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -617,6 +621,7 @@ impl Default for TrunkConfig {
             auth_username: None,
             password: None,
             codec: Vec::new(),
+            outbound_plain_pcmu: false,
             disabled: None,
             refer_replaces: true,
             max_calls: None,

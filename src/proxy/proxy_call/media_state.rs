@@ -32,7 +32,7 @@ pub struct MediaState {
     /// version — this field preserves the peer's original bytes.
     pub raw_caller_offer: Option<String>,
     pub callee_offer: Option<String>,
-    pub callee_offer_cached_webrtc: Option<bool>,
+    pub callee_offer_cache_key: Option<(bool, bool)>,
     pub answer: Option<String>,
     pub early_media_sent: bool,
     pub callee_answer_sdp: Option<String>,
@@ -46,7 +46,7 @@ impl MediaState {
             caller_offer,
             raw_caller_offer: None,
             callee_offer: None,
-            callee_offer_cached_webrtc: None,
+            callee_offer_cache_key: None,
             answer: None,
             early_media_sent: false,
             callee_answer_sdp: None,

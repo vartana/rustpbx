@@ -5752,9 +5752,10 @@ impl SipSession {
                 ));
             }
         }
+        let plain_pcmu = self.outbound_plain_pcmu(target);
         self.legs.set_transport(
             crate::call::domain::LegId::from(leg_id),
-            self.callee_transport_mode(callee_is_webrtc),
+            self.target_transport_mode(callee_is_webrtc, plain_pcmu),
         );
 
         // Parallel-fork legs need their OWN media peer in ANCHORED mode only.
@@ -9646,7 +9647,7 @@ if self.meta.transferred
         self.legs.remove(&LegId::from("callee"));
         self.legs.insert(LegId::from("callee"), Leg::new(LegId::from("callee")));
         self.media.callee_offer = None;
-        self.media.callee_offer_cached_webrtc = None;
+        self.media.callee_offer_cache_key = None;
         self.media.callee_answer_sdp = None;
         self.media.early_media_sent = false;
         if self.media_leg(&LegId::from("caller")).is_none() {
@@ -11386,6 +11387,28 @@ if self.meta.transferred
         }
     }
 
+    pub(super) fn outbound_plain_pcmu(&self, target: &Location) -> bool {
+        !Self::callee_supports_webrtc(target)
+            && target.outbound_trunk.as_ref().is_some_and(|context| {
+                self.server
+                    .data_context
+                    .get_trunk(&context.name)
+                    .is_some_and(|trunk| trunk.outbound_plain_pcmu)
+            })
+    }
+
+    pub(super) fn target_transport_mode(
+        &self,
+        callee_is_webrtc: bool,
+        plain_pcmu: bool,
+    ) -> crate::media::TransportMode {
+        if plain_pcmu {
+            crate::media::TransportMode::Rtp
+        } else {
+            self.callee_transport_mode(callee_is_webrtc)
+        }
+    }
+
     pub(crate) fn callee_supports_webrtc(target: &Location) -> bool {
         if target.supports_webrtc {
             return true;
@@ -11417,12 +11440,20 @@ if self.meta.transferred
 
 
     pub async fn create_callee_track(&mut self, callee_is_webrtc: bool) -> Result<String> {
+        self.create_callee_track_for_target(callee_is_webrtc, false).await
+    }
+
+    pub(super) async fn create_callee_track_for_target(
+        &mut self,
+        callee_is_webrtc: bool,
+        plain_pcmu: bool,
+    ) -> Result<String> {
         let id = LegId::from("callee");
         if !self.legs.contains_key(&id) {
             self.legs.insert(id.clone(), Leg::new(id));
         }
         let caller_mode = self.caller_transport_mode();
-        let callee_mode = self.callee_transport_mode(callee_is_webrtc);
+        let callee_mode = self.target_transport_mode(callee_is_webrtc, plain_pcmu);
         self.legs
             .set_transport(LegId::from("caller"), caller_mode.clone());
         self.legs
@@ -11433,12 +11464,12 @@ if self.meta.transferred
             self.ensure_caller_leg().await?;
 
             let (leg, mut sdp) = self
-                .create_leg_peer(&LegId::from("callee"), callee_mode)
+                .create_leg_peer_with_policy(&LegId::from("callee"), callee_mode, None, plain_pcmu)
                 .await?;
             self.attach_media_leg(&LegId::from("callee"), leg);
 
             // Rewrite codec list to respect allow/deny
-            if let Some(ref caller_offer) = self.media.caller_offer {
+            if !plain_pcmu && let Some(ref caller_offer) = self.media.caller_offer {
                 let allow_codecs = self.resolve_effective_codecs();
                 let callee_offer_codecs = MediaNegotiator::build_callee_codec_offer_with_allow(
                     caller_offer,
@@ -11457,7 +11488,7 @@ if self.meta.transferred
         }
 
         let (peer, sdp) = self
-            .create_leg_peer(&LegId::from("callee"), callee_mode)
+            .create_leg_peer_with_policy(&LegId::from("callee"), callee_mode, None, plain_pcmu)
             .await?;
         self.attach_media_leg(&LegId::from("callee"), peer);
         Ok(sdp)
@@ -17301,8 +17332,7 @@ impl SipSession {
         leg_id: &LegId,
         mode: crate::media::TransportMode,
     ) -> Result<(crate::media::leg::Leg, String)> {
-        self.create_leg_peer_with_override(leg_id, mode, None)
-            .await
+        self.create_leg_peer_with_override(leg_id, mode, None).await
     }
 
     /// Negotiate a leg independently with an optional per-leg network override.
@@ -17311,6 +17341,17 @@ impl SipSession {
         leg_id: &LegId,
         mode: crate::media::TransportMode,
         network_override: Option<&crate::call::MediaNetworkConfig>,
+    ) -> Result<(crate::media::leg::Leg, String)> {
+        self.create_leg_peer_with_policy(leg_id, mode, network_override, false).await
+    }
+
+    /// Negotiate a leg with its own media policy and advertised network.
+    pub(super) async fn create_leg_peer_with_policy(
+        &self,
+        leg_id: &LegId,
+        mode: crate::media::TransportMode,
+        network_override: Option<&crate::call::MediaNetworkConfig>,
+        plain_pcmu: bool,
     ) -> Result<(crate::media::leg::Leg, String)> {
         let source_sdp = self
             .legs
@@ -17332,7 +17373,9 @@ impl SipSession {
         // back to the transport defaults, and the WebRTC default set
         // deliberately excludes G.729 (browsers do not implement it) so no
         // deployment gets G.729 implicitly.
-        let policy: Vec<CodecType> = if !allow_codecs.is_empty() {
+        let policy: Vec<CodecType> = if plain_pcmu {
+            vec![CodecType::PCMU]
+        } else if !allow_codecs.is_empty() {
             allow_codecs
         } else if mode == crate::media::TransportMode::WebRtc {
             MediaNegotiator::default_webrtc_codecs()
@@ -17350,7 +17393,7 @@ impl SipSession {
                 codecs = MediaNegotiator::filter_webrtc_offer_codecs(offer, codecs);
             }
         }
-        let mut video = if self.video_relay_enabled() {
+        let mut video = if !plain_pcmu && self.video_relay_enabled() {
             source_sdp
                 .as_ref()
                 .or(self.media.caller_offer.as_ref())
@@ -17458,7 +17501,8 @@ impl SipSession {
     ) -> Result<()> {
 
         let callee_is_webrtc = Self::callee_supports_webrtc(&location);
-        let transport_mode = self.callee_transport_mode(callee_is_webrtc);
+        let plain_pcmu = self.outbound_plain_pcmu(&location);
+        let transport_mode = self.target_transport_mode(callee_is_webrtc, plain_pcmu);
         let self_ident = self.self_ident_addr();
         let route_via_home_proxy = Self::route_via_home_proxy(
             &location,
@@ -17474,7 +17518,7 @@ impl SipSession {
             .unwrap_or_else(|| self.server.default_network_profile());
         let leg_net = self.server.media_network_for_profile(&leg_profile);
         let (peer, sdp_offer) = self
-            .create_leg_peer_with_override(leg_id, transport_mode.clone(), Some(&leg_net))
+            .create_leg_peer_with_policy(leg_id, transport_mode.clone(), Some(&leg_net), plain_pcmu)
             .await?;
         self.attach_media_leg(leg_id, peer.clone());
         self.legs.set_transport(leg_id.clone(), transport_mode);

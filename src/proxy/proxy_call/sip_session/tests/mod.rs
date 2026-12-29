@@ -20803,3 +20803,79 @@ async fn local_proxy_inbound_a_leg_preserves_public_external_ip() -> anyhow::Res
 
     Ok(())
 }
+
+#[tokio::test]
+async fn outbound_plain_pcmu_keeps_the_caller_and_other_trunks_secure() {
+    use crate::call::{DialAttempt, DialDirection, Dialplan, OutboundTrunkContext};
+    use crate::config::{DialplanHints, RouteTarget};
+    use crate::media::{
+        TransportMode,
+        leg::{LegConfig, LegInner},
+    };
+    use rsipstack::dialog::invitation::InviteOption;
+    use crate::proxy::data::sbc_config_from_metadata;
+    use crate::proxy::routing::TrunkConfig;
+    use crate::proxy::tests::common::{create_test_request, create_test_server};
+    use crate::proxy::tests::test_sip_session_regressions::build_session_with_cmd_rx_on;
+
+    let (server, _) = create_test_server().await;
+    server.data_context.trunks.insert(
+        "interop-carrier".into(),
+        sbc_config_from_metadata(&serde_json::json!({
+            "sbc": {"outbound_plain_pcmu": true, "audio_codecs": ["PCMU", "G729"]}
+        })),
+    );
+    server.data_context.trunks.insert("secure-carrier".into(), TrunkConfig::default());
+
+    let phone = LegInner::new(
+        "secure-phone",
+        &LegConfig { transport: TransportMode::Srtp, ..LegConfig::rtp_pcmu() },
+        None,
+    ).unwrap();
+    let request = create_test_request(
+        rsipstack::sip::Method::Invite, "9901", None, "example.test", None,
+    );
+    let mut plan = Dialplan::new("outbound-plain-pcmu".into(), request, DialDirection::Outbound)
+        .with_caller("sip:9901@example.test".parse().unwrap());
+    plan.allow_codecs = vec![CodecType::PCMU, CodecType::G729];
+    let (mut session, _, _) = build_session_with_cmd_rx_on(server, plan).await;
+    session.media.caller_offer = Some(phone.create_offer().await.unwrap());
+
+    let target_for_trunk = |name: &str| {
+        let mut hints = DialplanHints::default();
+        hints.extensions.insert(OutboundTrunkContext {
+            id: Some(1),
+            name: name.into(),
+            dest: None,
+            tenant_id: None,
+        });
+        DialAttempt::from(RouteTarget::new(
+            InviteOption {
+                callee: "sip:2025550100@carrier.example.test".parse().unwrap(),
+                caller: "sip:9901@example.test".parse().unwrap(),
+                ..Default::default()
+            },
+            Some(hints),
+        )).location
+    };
+    let target = target_for_trunk("interop-carrier");
+    let (invite, _, _, _) = session.build_target_invite_option(&target, None, None).await.unwrap();
+    let sdp = String::from_utf8(invite.offer.unwrap()).unwrap();
+    assert_eq!(SipSession::sdp_transport_mode(&sdp), TransportMode::Rtp);
+    assert_eq!(
+        MediaNegotiator::extract_codec_params(&sdp).audio.iter().map(|c| c.codec).collect::<Vec<_>>(),
+        vec![CodecType::PCMU],
+    );
+    assert_eq!(session.legs.get_transport(&LegId::from("caller")), Some(TransportMode::Srtp));
+    assert_eq!(
+        SipSession::sdp_transport_mode(session.media.answer.as_deref().unwrap()),
+        TransportMode::Srtp,
+    );
+
+    // A retry must generate a fresh offer when the selected trunk changes.
+    let target = target_for_trunk("secure-carrier");
+    let (invite, _, _, _) = session.build_target_invite_option(&target, None, None).await.unwrap();
+    let sdp = String::from_utf8(invite.offer.unwrap()).unwrap();
+    assert_eq!(SipSession::sdp_transport_mode(&sdp), TransportMode::Srtp);
+    session.cleanup().await;
+}

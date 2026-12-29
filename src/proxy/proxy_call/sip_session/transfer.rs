@@ -2657,7 +2657,7 @@ impl SipSession {
         // instead of stopping its RTP socket or leaving failed network config.
         let parked_dialplan = self.context.dialplan.clone();
         let parked_callee_offer = self.media.callee_offer.take();
-        let parked_callee_offer_webrtc = self.media.callee_offer_cached_webrtc.take();
+        let parked_callee_offer_cache_key = self.media.callee_offer_cache_key.take();
         let parked_callee_media = self.legs.take_media_leg(&LegId::from("callee"));
         let parked_callee_transport = self.legs.get_transport(&LegId::from("callee"));
 
@@ -2757,7 +2757,7 @@ impl SipSession {
         // transport so the original B-leg continues undisturbed.
         self.context.dialplan = parked_dialplan;
         self.media.callee_offer = parked_callee_offer;
-        self.media.callee_offer_cached_webrtc = parked_callee_offer_webrtc;
+        self.media.callee_offer_cache_key = parked_callee_offer_cache_key;
         if let Some(old_peer) = parked_callee_media {
             self.legs.set_media_leg(&LegId::from("callee"), old_peer);
         } else if let Some(failed_peer) = self.legs.take_media_leg(&LegId::from("callee")) {

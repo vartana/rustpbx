@@ -351,6 +351,9 @@ impl From<crate::config::RouteTarget> for DialAttempt {
                 destination: option.destination,
                 credential: option.credential,
                 headers: option.headers,
+                outbound_trunk: target.hints.as_ref()
+                    .and_then(|hints| hints.extensions.get::<OutboundTrunkContext>())
+                    .cloned(),
                 ..Default::default()
             },
             caller: Some(option.caller),

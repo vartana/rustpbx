@@ -764,6 +764,7 @@ fn trunk_config_from_model(model: &sip_trunk::Model) -> Option<routing::TrunkCon
         header_passthrough: None,
         media_mode: None,
         video_policy: None,
+        outbound_plain_pcmu: false,
         external_ip: None,
         bind_ip: None,
         ice_lite: model

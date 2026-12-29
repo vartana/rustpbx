@@ -1354,6 +1354,8 @@ pub fn sbc_config_from_metadata(meta: &serde_json::Value) -> TrunkConfig {
     });
 
     TrunkConfig {
+        outbound_plain_pcmu: from_bool(sbc.and_then(|s| s.get("outbound_plain_pcmu")))
+            .unwrap_or_default(),
         send_p_asserted_identity: from_bool(sbc.and_then(|s| s.get("send_p_asserted_identity"))),
         support_prack: from_bool(sbc.and_then(|s| s.get("support_prack"))),
         call_id_mode: from_str(sbc.and_then(|s| s.get("call_id_mode"))).and_then(|s| {
@@ -1500,6 +1502,7 @@ pub fn convert_trunk(model: sip_trunk::Model) -> Option<(String, TrunkConfig)> {
     if let Some(ref meta) = model.metadata {
         if meta.get("sbc").is_some() {
             let sbc = sbc_config_from_metadata(meta);
+            trunk.outbound_plain_pcmu = sbc.outbound_plain_pcmu;
             trunk.send_p_asserted_identity = sbc.send_p_asserted_identity;
             trunk.support_prack = sbc.support_prack;
             if sbc.call_id_mode.is_some() {
