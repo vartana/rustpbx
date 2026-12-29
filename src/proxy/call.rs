@@ -1292,6 +1292,10 @@ impl CallModule {
                     credential: option.credential.clone(),
                     headers: option.headers.clone(),
                     contact_raw: Some(option.callee.to_string()),
+                    outbound_trunk: dialplan_hints
+                        .as_ref()
+                        .and_then(|hints| hints.extensions.get::<crate::call::OutboundTrunkContext>())
+                        .cloned(),
                     ..Default::default()
                 };
                 // A dest-less forward route that did not rewrite the callee (e.g.

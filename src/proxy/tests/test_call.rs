@@ -1639,6 +1639,13 @@ async fn recognized_trunk_resolves_inbound_regardless_of_uri_realms() {
             plan.extensions.get::<crate::call::OutboundTrunkContext>().unwrap().name,
             "outbound-trunk",
         );
+        assert_eq!(
+            plan.first_target()
+                .and_then(|target| target.outbound_trunk)
+                .map(|trunk| trunk.name)
+                .as_deref(),
+            Some("outbound-trunk"),
+        );
     }
 }
 
