@@ -2343,6 +2343,22 @@ impl SipSession {
             .get_or_create_server_invite(tx, state_tx, None, local_contact.clone())
             .map_err(|e| anyhow!("Failed to create server dialog: {}", e))?;
 
+        // On a record-routed trunk the connection's transport applies to the
+        // first proxy hop. Keep the far-end Contact intact so that proxy can
+        // forward BYE and other in-dialog requests using its own transport.
+        if context.cookie.get_extension::<TrunkContext>().is_some()
+            && tx
+                .connection
+                .as_ref()
+                .is_some_and(|connection| connection.is_reliable())
+            && !tx.original.record_route_headers().is_empty()
+            && let Ok(contacts) = tx.original.typed_contact_headers()
+            && let Some(contact) = contacts.into_iter().next()
+        {
+            Dialog::Invite(server_dialog.clone())
+                .set_remote_target(contact.uri, tx.original.contact_header().ok().cloned());
+        }
+
         let initial_plan = Self::initial_plan(&server, &context);
         let use_media_proxy = Self::check_media_proxy(&context, &initial_plan.media.proxy_mode);
 
@@ -9405,7 +9421,8 @@ if self.meta.transferred
                         // (monitor "how long in IVR").
                         self.session_ext_set("ivr_entered_at", chrono::Utc::now().to_rfc3339());
                     }
-                                if let Err(e) = self
+                    self.refresh_application_media();
+                    if let Err(e) = self
                         .app_runtime
                         .start_app(app_name, app_params.clone(), *auto_answer)
                         .await
@@ -11663,6 +11680,9 @@ if self.meta.transferred
         }
 
         // PCM taps need the committed caller profile, not the provisional offer.
+        if self.meta.app_name.is_some() || self.app_runtime.is_running() {
+            self.refresh_application_media();
+        }
         self.arm_inband_dtmf_on_legs();
         self.maybe_autostart_live_quality(crate::call::quality::QualityStartWhen::Accepted).await;
 
@@ -16960,6 +16980,27 @@ impl SipSession {
     /// customer-anchored transfer can substitute its own queue/application-
     /// aware resolution while sharing the dial body.
     async fn resolve_add_leg_location(&mut self, target: &str) -> Result<crate::call::Location> {
+        use crate::call::app::LocalAgentTargets;
+        let local_only = {
+            let extensions = self.extensions.read();
+            extensions.get::<LocalAgentTargets>().map(|allowed| {
+                target.strip_prefix("sip:")
+                    .and_then(|value| value.strip_suffix("@localhost"))
+                    .filter(|extension| allowed.0.contains(*extension))
+            })
+        };
+        if let Some(extension) = local_only {
+            let extension = extension.ok_or_else(|| anyhow!("Agent leg is outside the application allowlist"))?;
+            let user = self.server.user_backend.get_user(extension, Some("localhost"), None).await?;
+            if !user.is_some_and(|user| user.id != 0 && user.enabled) {
+                return Err(anyhow!("Local extension is unavailable"));
+            }
+            let uri = parse_dial_target(target).map_err(|_| anyhow!("Invalid local extension"))?;
+            return self.server.locator.lookup(&uri).await?.into_iter()
+                .find(|location| location.outbound_trunk.is_none())
+                .ok_or_else(|| anyhow!("Local extension has no active registration"));
+        }
+
         // Normalize bare-user targets ("1002") with the selected realm —
         // same normalization the blind-transfer B-leg dial uses — so the
         // locator can match the registered AOR (user@realm). A hostless

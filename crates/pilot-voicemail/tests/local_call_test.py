@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import re
+import runpy
 import secrets
 import shutil
 import socket
@@ -19,6 +20,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 import wave
 
 REPO = Path(__file__).resolve().parents[3]
@@ -49,9 +51,14 @@ def tone_energy(samples, rate, frequency):
     return real ** 2 + imag ** 2
 
 
-def run_process(args, cwd, log):
+def run_process(args, cwd, log, env_overrides=None):
     with log.open("ab") as output:
         env = {**os.environ, "RUST_LOG": "warn,rustpbx::call::app::queue=debug,rustpbx::proxy::proxy_call::sip_session::session=info,pilot_voicemail=info"}
+        for key, value in (env_overrides or {}).items():
+            if value is None:
+                env.pop(key, None)
+            else:
+                env[key] = value
         return subprocess.Popen(args, cwd=cwd, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, env=env)
 
 
@@ -66,7 +73,8 @@ def stop(process):
 
 
 class Phone:
-    def __init__(self, run, name, password, use_srtp=True, local_port=None):
+    def __init__(self, run, name, password, use_srtp=True, local_port=None, pattern=None, tone_hz=620,
+                 audio_wav=None):
         self.run = run
         self.name = name
         self.directory = run.root / f"phone-{name}-{secrets.token_hex(3)}"
@@ -74,10 +82,21 @@ class Phone:
         self.log = self.directory / "events.log"
         self.rx = self.directory / "received.wav"
         self.tx = self.directory / "sent.wav"
-        with wave.open(str(self.tx), "wb") as sound:
-            sound.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
-            samples = array.array("h", (int(5500 * math.sin(2 * math.pi * 620 * n / RATE)) for n in range(RATE)))
-            sound.writeframes(samples.tobytes() * 24)
+        if audio_wav is not None:
+            # Real STT tests pass a complete narrowband WAV; the tone fixture
+            # remains the default for every existing local call test.
+            with wave.open(io.BytesIO(audio_wav), "rb") as sound:
+                assert (sound.getnchannels(), sound.getsampwidth(), sound.getframerate()) == (1, 2, RATE), (
+                    "caller speech must be 8 kHz mono 16-bit WAV"
+                )
+            self.tx.write_bytes(audio_wav)
+        else:
+            with wave.open(str(self.tx), "wb") as sound:
+                sound.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
+                samples = array.array("h", (int(5500 * math.sin(2 * math.pi * tone_hz * n / RATE)) for n in range(RATE)))
+                # Each character supplies one second of caller audio.
+                for frame in pattern or "T" * 24:
+                    sound.writeframes(samples.tobytes() if frame == "T" else bytes(RATE * 2))
         self.controls = port(socket.SOCK_STREAM)
         listen = local_port or port(socket.SOCK_DGRAM, run.sip_host)
         account = f"<sip:{name}@{run.sip_host}:{run.sip_port};transport=udp>;answermode=manual;audio_codecs=PCMU/8000/1"
@@ -207,7 +226,18 @@ media_proxy = "all"
 dest = "sip:{self.sip_host}:{self.carrier_port}"
 direction = "inbound"
 inbound_hosts = ["{self.sip_host}:{self.carrier_port}"]
-incoming_to_user_prefix = "^1?4155550198$"
+incoming_to_user_prefix = "^1?415555019[78]$"
+
+[[proxy.routes]]
+name = "synthetic carrier DID to 9901"
+source_trunks = ["local_carrier"]
+
+[proxy.routes.match]
+"to.user" = "^1?4155550197$"
+
+[proxy.routes.rewrite]
+"to.user" = "9901"
+"to.host" = "{self.sip_host}"
 
 [[proxy.user_backends]]
 type = "memory"
@@ -233,7 +263,7 @@ allow_registration = false
 ''')
         self.path.chmod(0o600)
 
-    def start(self, create_admin=False):
+    def start(self, create_admin=False, phone_grants=None):
         self.cj = http.cookiejar.CookieJar()
         self.web = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.cj))
         args = [str(BINARY), "--conf", str(self.path)]
@@ -241,7 +271,12 @@ allow_registration = false
             provision = run_process(args + ["--super-username", "local-admin", "--super-password", self.password],
                                     REPO, self.log)
             assert provision.wait(timeout=15) == 0, "Creating the local console user failed"
-        self.process = run_process(args, REPO, self.log)
+        self.process = run_process(
+            args, REPO, self.log,
+            {"RAYAHQ_PHONE_VOICEMAIL_GRANTS": (
+                json.dumps(phone_grants) if phone_grants is not None else None
+            )},
+        )
 
         def available():
             if self.process.poll() is not None:
@@ -261,22 +296,24 @@ allow_registration = false
             "logged in admin must see the inbox and the RustPBX sidebar"
         )
 
-    def http(self, path, method="GET", data=None, expected=200, csrf=True, anonymous=False):
+    def http(self, path, method="GET", data=None, expected=200, csrf=True, anonymous=False, timeout=5,
+             extra_headers=None):
         if isinstance(data, dict):
             data = json.dumps(data).encode()
             headers = {"Content-Type": "application/json"}
         else:
-            headers = {"Content-Type": "application/x-www-form-urlencoded"} if data else {}
+            headers = {"Content-Type": "audio/wav" if path.endswith("/greeting") else "application/x-www-form-urlencoded"} if data else {}
         token = next((cookie.value for cookie in self.cj if cookie.name == "csrf_token"), None)
         if csrf and token:
             headers["X-CSRF-Token"] = token
+        headers.update(extra_headers or {})
         req = urllib.request.Request(self.base + path, data=data, headers=headers, method=method)
         if anonymous:
             opener = urllib.request.build_opener()
         else:
             opener = self.web
         try:
-            response = opener.open(req, timeout=5)
+            response = opener.open(req, timeout=timeout)
         except urllib.error.HTTPError as error:
             response = error
         with response:
@@ -297,7 +334,7 @@ allow_registration = false
             stop(self.process)
 
     def deposit(self, caller, number, mailbox, ringing=(), min_delay=0, max_delay=5, reject=None,
-                finish_by_dtmf=False):
+                finish_by_dtmf=False, greeting_tone=None):
         initial = self.inbox()
         offset = len(caller.events())
         offsets = {phone: len(phone.events()) for phone in ringing}
@@ -318,7 +355,7 @@ allow_registration = false
                                              phone.events(offsets[phone]), re.I),
                            label=f"{phone.name} stops ringing on fallback")
         wait_until(lambda: "SRTP is Enabled" in caller.events(offset), label="secure media")
-        time.sleep(7)
+        time.sleep(8)
         if finish_by_dtmf:
             caller.command("sndcode", "#")
             wait_until(lambda: "session closed" in caller.events(offset), label="# ends voicemail")
@@ -337,22 +374,7 @@ allow_registration = false
         assert tone_energy(segment, rate, 620) > max(tone_energy(segment, rate, 880) * 5, 1e9), (
             f"{mailbox}: the caller's tone was not captured"
         )
-        def closed_capture():
-            # Baresip logs call closure before the audio thread finalizes the
-            # WAV header. Read a complete snapshot before checking the beep.
-            data = caller.rx.read_bytes()
-            if len(data) > 44 and int.from_bytes(data[4:8], "little") + 8 == len(data):
-                return data
-            return None
-
-        capture = wait_until(closed_capture, timeout=4, label=f"{mailbox} caller audio finalization")
-        with wave.open(io.BytesIO(capture), "rb") as sound:
-            receive_rate = sound.getframerate()
-            received = array.array("h", sound.readframes(sound.getnframes()))
-        width = receive_rate // 10
-        blocks = (received[i:i + width] for i in range(0, len(received) - width, width // 2))
-        assert any(tone_energy(block, receive_rate, 1000) > max(0.4 * width * sum(v * v for v in block), 1e10)
-                   for block in blocks), f"{mailbox}: the caller did not receive the beep"
+        assert_received_tones(caller, (1000, greeting_tone) if greeting_tone else (1000,))
         print(f"{mailbox}: recorded caller audio after {elapsed:.1f}s in the right inbox", flush=True)
         return message_id
 
@@ -361,7 +383,113 @@ allow_registration = false
         return new[0]["id"] if len(new) == len(initial[key]["messages"]) + 1 else None
 
 
+def assert_received_tones(caller, tones, absent=()):
+    def closed_capture():
+        # The client logs call closure before its audio thread finalizes the WAV.
+        data = caller.rx.read_bytes()
+        if len(data) > 44 and int.from_bytes(data[4:8], "little") + 8 == len(data):
+            return data
+        return None
+
+    capture = wait_until(closed_capture, timeout=4, label="caller audio finalization")
+    with wave.open(io.BytesIO(capture), "rb") as sound:
+        rate = sound.getframerate()
+        samples = array.array("h", sound.readframes(sound.getnframes()))
+    width = rate // 10
+    def first_heard(tone):
+        for index in range(0, len(samples) - width, width // 2):
+            block = samples[index:index + width]
+            if tone_energy(block, rate, tone) > max(0.4 * width * sum(v * v for v in block), 1e10):
+                return index / rate
+        return None
+
+    positions = []
+    for tone in tones:
+        at = first_heard(tone)
+        assert at is not None, f"Caller did not receive the {tone} Hz tone"
+        positions.append(at)
+    for tone in absent:
+        assert first_heard(tone) is None, f"Caller unexpectedly received the {tone} Hz tone"
+    return positions
+
+
+def greeting_fixture(tone):
+    output = io.BytesIO()
+    with wave.open(output, "wb") as sound:
+        sound.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
+        samples = array.array("h", (round(5000 * math.sin(2 * math.pi * tone * i / RATE)) for i in range(RATE)))
+        sound.writeframes(samples.tobytes())
+    return output.getvalue()
+
+
+def narrowband_speech(text, lead_silence=1.75):
+    """Return 8 kHz mono PCM speech, deliberately delayed past the greeting.
+
+    This is intentionally local-only: macOS `say` makes the normal developer
+    path deterministic enough for the SIP harness, while espeak is a useful
+    fallback on non-macOS development machines. ffmpeg owns the resampling and
+    silence concatenation so Baresip receives the exact wire-friendly format.
+    """
+    assert 1.5 <= lead_silence <= 2, "speech must leave 1.5-2 seconds for the greeting"
+    assert shutil.which("ffmpeg"), "Real Parakeet mode requires ffmpeg"
+    with tempfile.TemporaryDirectory(prefix="pilot-voicemail-speech-") as temp:
+        temp = Path(temp)
+        source = temp / "speech.aiff"
+        if shutil.which("say"):
+            subprocess.run(["say", "-o", str(source), text], check=True, capture_output=True)
+        elif shutil.which("espeak"):
+            source = temp / "speech.wav"
+            subprocess.run(["espeak", "-w", str(source), text], check=True, capture_output=True)
+        else:
+            raise AssertionError("Real Parakeet mode requires macOS say or espeak")
+        output = temp / "caller.wav"
+        subprocess.run([
+            "ffmpeg", "-y", "-f", "lavfi", "-t", str(lead_silence), "-i", "anullsrc=r=8000:cl=mono",
+            "-i", str(source), "-filter_complex", "[0:a][1:a]concat=n=2:v=0:a=1", "-ar", str(RATE),
+            "-ac", "1", "-c:a", "pcm_s16le", str(output),
+        ], check=True, capture_output=True)
+        return output.read_bytes()
+
+
+def silence_calls(lab):
+    lab.http("/api/pilot-voicemail/9902/greeting", "PUT", greeting_fixture(540), 204)
+    for pattern, earliest, latest, save in [
+        ("." * 24, 9, 12, False),
+        ("TTTT..T" + "." * 17, 11, 14, True),
+    ]:
+        before = lab.inbox()
+        phone = Phone(lab, "9910", lab.password, pattern=pattern)
+        offset = len(phone.events())
+        phone.dial("9902")
+        wait_until(lambda: "Call established" in phone.events(offset), label="voicemail answer")
+        start = time.monotonic()
+        wait_until(lambda: "session closed" in phone.events(offset), timeout=latest, label="silence hangup")
+        duration = time.monotonic() - start
+        assert earliest <= duration <= latest, duration
+        assert_received_tones(phone, (1000, 540))
+        phone.close()
+        if save:
+            message = wait_until(lambda: lab.message_after("9902", before), label="saved voicemail")
+            audio = lab.http(f"/api/pilot-voicemail/9902/messages/{message}")
+            with wave.open(io.BytesIO(audio), "rb") as wav:
+                samples = array.array("h", wav.readframes(wav.getnframes()))
+                rate = wav.getframerate()
+            assert tone_energy(samples[4 * rate:5 * rate], rate, 620) > 1e9
+        else:
+            assert not lab.inbox()["9902"]["messages"]
+        print(f"Silence hangup at {duration:.1f}s, saved={save}", flush=True)
+
+
 def exercise(lab):
+    configure = runpy.run_path(str(REPO / "crates/pilot-voicemail/deploy/configure.py"))
+    text = lab.path.read_text().replace(
+        "[proxy.locator]",
+        '[[proxy.user_backends]]\ntype = "extension"\nttl = 0\n\n[proxy.locator]',
+    )
+    text += f'\n[recording]\npath = "{lab.root}/recordings"\nsamplerate = 8000\n'
+    text = configure["configured_text"](text)
+    assert configure["configured_text"](text) == text
+    lab.path.write_text(text)
     lab.start(create_admin=True)
     assert set(lab.inbox()) == {"9901", "9902", "group"}
     lab.http("/api/pilot-voicemail", expected=401, anonymous=True)
@@ -370,12 +498,18 @@ def exercise(lab):
     for mailbox in ("9901", "9902", "group"):
         lab.configure(mailbox, True, 1)
 
+    if os.getenv("VOICEMAIL_TEST_SILENCE"):
+        return silence_calls(lab)
+
     caller = Phone(lab, "9910", lab.password)
     first = Phone(lab, "9901", lab.password)
     second = Phone(lab, "9902", lab.password)
     external = Phone(lab, "4155550199", None, local_port=lab.carrier_port)
 
-    own = lab.deposit(caller, "9901", "9901", ringing=(first,), min_delay=5.5, max_delay=10)
+    own = lab.deposit(external, "14155550197", "9901", ringing=(first,), min_delay=5.5, max_delay=10)
+    received = lab.inbox()["9901"]["messages"][0]
+    assert received["caller"] == "4155550199", received
+    assert received["duration_seconds"] > 1, received
     time.sleep(1)
 
     offsets = [len(p.events()) for p in (caller, first, second)]
@@ -422,20 +556,80 @@ def exercise(lab):
     print("Disabled mailboxes skip voicemail, and the disabled group still rings", flush=True)
 
     first.close()
+    greetings = {key: f"/api/pilot-voicemail/{key}/greeting" for key in ("9901", "9902", "group")}
+    assert lab.http(greetings["9901"], expected=401, anonymous=True)
+    lab.http(greetings["9901"], "PUT", greeting_fixture(430), 403, csrf=False)
+    lab.http(greetings["9901"], "PUT", b"invalid WAV", 422)
+    default_greeting = lab.http(greetings["group"])
+    lab.http(greetings["9901"], "PUT", greeting_fixture(430), 204)
+    lab.http(greetings["9902"], "PUT", greeting_fixture(540), 204)
+    assert lab.http(greetings["9901"] + "?default=true") == default_greeting
+    assert lab.http(greetings["9901"]) != lab.http(greetings["9902"])
+    assert lab.http(greetings["group"]) == default_greeting
+    lab.deposit(external, "14155550197", "9901", max_delay=3, greeting_tone=430)
+    print("Carrier DID follows the PBX route to the offline extension and plays its custom greeting", flush=True)
     lab.configure("group", True, 1)
     lab.deposit(external, "14155550198", "group", max_delay=3, finish_by_dtmf=True)
     lab.configure("group", False, 1)
 
     lab.close()
+    legacy_id = str(uuid.uuid4())
+    (lab.root / "mail" / "9901" / f"{legacy_id}.wav").write_bytes(greeting_fixture(430))
     lab.start()
     contents = lab.inbox()
+    legacy = next(message for message in contents["9901"]["messages"] if message["id"] == legacy_id)
+    assert legacy["caller"] is None and legacy["duration_seconds"] == 1, legacy
+    assert contents["9901"]["custom_greeting"] and contents["9902"]["custom_greeting"]
+    assert not contents["group"]["custom_greeting"]
+    lab.http(greetings["9901"], "DELETE", expected=204)
+    assert lab.http(greetings["9901"]) == default_greeting
+    assert lab.inbox()["9902"]["custom_greeting"]
     assert contents["9902"]["settings"] == {"enabled": False, "rings": 2}
     assert contents["group"]["settings"] == {"enabled": False, "rings": 1}
     for key, expected_id in (("9901", own), ("9902", offline), ("group", shared)):
         assert any(message["id"] == expected_id for message in contents[key]["messages"])
     lab.http(f"/api/pilot-voicemail/9901/messages/{own}", "DELETE", expected=204)
+    assert not (lab.root / "mail" / "9901" / f"{own}.json").exists()
     assert all(message["id"] != own for message in lab.inbox()["9901"]["messages"])
+    default_path = "/api/pilot-voicemail/default/greeting"
+    assert lab.http(default_path, expected=401, anonymous=True)
+    lab.http(default_path, "PUT", greeting_fixture(490), 403, csrf=False)
+    lab.http(default_path, "PUT", b"invalid WAV", 422)
+    custom_two = lab.http(greetings["9902"])
+    lab.http(default_path, "PUT", greeting_fixture(490), 204)
+    replacement = lab.http(default_path)
+    assert replacement != default_greeting
+    assert lab.http(greetings["9901"]) == replacement
+    assert lab.http(greetings["9902"]) == custom_two
+    lab.close()
+    lab.start()
+    assert lab.http(default_path) == replacement
+    external = Phone(lab, "4155550199", None, local_port=lab.carrier_port)
+    lab.deposit(external, "14155550197", "9901", max_delay=3, greeting_tone=490)
+
+    # Create an extension through the normal console API after startup.
+    lab.http("/api/extensions", "PUT", {"extension": "9911", "voicemail_disabled": False})
+    new_caller = Phone(lab, "9910", lab.password)
+    offset = len(new_caller.events())
+    new_caller.dial("9911")
+    wait_until(lambda: "Call established" in new_caller.events(offset), label="new extension voicemail answers")
+    time.sleep(3)
+    new_caller.command("sndcode", "#")
+    wait_until(lambda: "session closed" in new_caller.events(offset), label="new extension voicemail disconnects")
+    assert_received_tones(new_caller, (490, 1000))
+    print("A newly created extension played the saved PBX-wide greeting and beep.", flush=True)
     print("Settings and recordings survived restart. Auth, CSRF, playback and deletion verified.", flush=True)
+    # Fresh caller, immediate answer, 1s tone with no leading silence of its own.
+    # Ensure a receiver opening 300ms late still gets the beginning.
+    with wave.open(str(external.rx), "rb") as playback:
+        rate = playback.getframerate()
+        audio = array.array("h", playback.readframes(playback.getnframes()))
+    width = rate // 50
+    speech = [i for i in range(0, len(audio) - width, width)
+              if tone_energy(audio[i:i + width], rate, 490) > 1e10]
+    assert speech and 0.35 <= speech[0] / rate <= 1.2, "Incorrect greeting lead-in"
+    assert len(speech) >= 45, "Lost over 100 ms of the opening tone"
+    print(f"First greeting tone at {speech[0] / rate:.2f}s, {len(speech) * 20}ms received.", flush=True)
 
 
 def main():

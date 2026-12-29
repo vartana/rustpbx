@@ -1,5 +1,9 @@
+mod greeting;
 mod inbox;
 mod message;
+mod phone_inbox;
+mod receptionist;
+mod silence;
 mod store;
 
 use anyhow::{Context, Result, ensure};
@@ -9,6 +13,7 @@ use rsipstack::sip::{Request, StatusCode};
 use rustpbx::{
     addons::{Addon, SidebarItem},
     app::AppState,
+    branding::{BrandContext, BrandingProvider},
     call::{
         DEFAULT_QUEUE_HOLD_AUDIO, DialStrategy, Dialplan, DialplanFlow, FailureAction,
         QueueFallbackAction, QueueHoldConfig, QueuePlan, TransactionCookie, TransferEndpoint,
@@ -59,6 +64,7 @@ struct Runtime {
     options: Options,
     server: Weak<SipServerInner>,
     greeting: String,
+    phone_grants: phone_inbox::Grants,
 }
 
 #[derive(Clone, Default)]
@@ -75,8 +81,26 @@ impl VoicemailAddon {
     }
 }
 
+struct RayaBranding;
+
+impl BrandingProvider for RayaBranding {
+    fn brand(&self) -> BrandContext {
+        const MARK: &str = "/static/branding/rayahq-mark.svg";
+        BrandContext {
+            site_name: "RayaHQ".into(),
+            logo_mini_url: MARK.into(),
+            favicon_url: MARK.into(),
+            login_title: "Sign in to RayaHQ".into(),
+            ..Default::default()
+        }
+    }
+}
+
 #[async_trait]
 impl Addon for VoicemailAddon {
+    fn branding(&self) -> Option<Arc<dyn BrandingProvider>> {
+        Some(Arc::new(RayaBranding))
+    }
     fn router(&self, _: AppState) -> Option<Router> {
         None
     }
@@ -127,6 +151,7 @@ impl Addon for VoicemailAddon {
             store,
             server: Arc::downgrade(&state.sip_server.inner),
             greeting,
+            phone_grants: phone_inbox::Grants::from_env(),
         });
         *self
             .runtime
@@ -157,6 +182,11 @@ impl Addon for VoicemailAddon {
 
     fn console_api_routes(&self, _: &ConsoleState) -> Option<Router<Arc<ConsoleState>>> {
         Some(inbox::api(self.clone()))
+    }
+
+    fn console_public_api_routes(&self, _: &ConsoleState) -> Option<Router<Arc<ConsoleState>>> {
+        // The native inbox authenticates separately from console sessions.
+        Some(phone_inbox::api(self.clone()))
     }
 
     fn dialplan_inspector_entry(&self, _: &Config) -> Option<OrderedDialplanInspector> {
@@ -198,6 +228,31 @@ fn normalize_did(value: &str) -> Option<&str> {
     (digits.len() == 10 && digits.bytes().all(|digit| digit.is_ascii_digit())).then_some(digits)
 }
 
+async fn routed_mailbox(server: &SipServerInner, dialplan: &Dialplan) -> Option<Mailbox> {
+    if dialplan.call_forwarding.is_some() || dialplan.busy_wait.is_some() {
+        return None;
+    }
+    let DialplanFlow::Targets(strategy) = &dialplan.flow else {
+        return None;
+    };
+    let mut mailbox = None;
+    for target in strategy.locations() {
+        let uri = target.registered_aor.as_ref().unwrap_or(&target.aor);
+        let candidate = match uri.user()? {
+            "9901" => Mailbox::One,
+            "9902" => Mailbox::Two,
+            _ => return None,
+        };
+        if mailbox.is_some_and(|known| known != candidate)
+            || !server.is_same_realm(&uri.host().to_string()).await
+        {
+            return None;
+        }
+        mailbox = Some(candidate);
+    }
+    mailbox
+}
+
 #[async_trait]
 impl DialplanInspector for VoicemailAddon {
     async fn inspect_dialplan(
@@ -225,7 +280,15 @@ impl DialplanInspector for VoicemailAddon {
                 {
                     Mailbox::Group
                 }
-                _ => return dialplan.into(),
+                _ => {
+                    // Follow the PBX's already-resolved carrier route. In
+                    // particular, the dialed DID need not equal the local
+                    // extension, and a bare local AoR is valid when offline.
+                    let Some(extension) = routed_mailbox(&server, &dialplan).await else {
+                        return dialplan.into();
+                    };
+                    extension
+                }
             }
         } else {
             if !matches!(dialplan.flow, DialplanFlow::Targets(_))
@@ -315,5 +378,8 @@ impl DialplanInspector for VoicemailAddon {
 }
 
 fn main() -> Result<()> {
-    rustpbx::builder::main_with_addons(vec![Arc::new(VoicemailAddon::default())])
+    rustpbx::builder::main_with_addons(vec![
+        Arc::new(VoicemailAddon::default()),
+        Arc::new(receptionist::ReceptionistAddon::default()),
+    ])
 }

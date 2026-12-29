@@ -1,0 +1,33 @@
+services:
+  # Official VoiceStudio backend image. Keep this digest pinned; update intentionally.
+  voicestudio:
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: Dockerfile.voicestudio
+    environment:
+      OMNIVOICE_API_KEY: ${VOICESTUDIO_API_KEY:?set in .env}
+      OMNIVOICE_DATA_DIR: /app/omnivoice_data
+      OMNIVOICE_ANALYTICS_DISABLED: "1"
+    volumes:
+      - voicestudio-data:/app/omnivoice_data
+    expose: ["3900"]
+    restart: unless-stopped
+
+  receptionist-service:
+    build:
+      context: .
+    environment:
+      RECEPTIONIST_BEARER_TOKEN: ${RECEPTIONIST_BEARER_TOKEN:?set in .env}
+      VOICESTUDIO_URL: http://voicestudio:3900
+      VOICESTUDIO_API_KEY: ${VOICESTUDIO_API_KEY:?set in .env}
+      VOICESTUDIO_ENGINE: ${VOICESTUDIO_ENGINE:-pockettts}
+    depends_on:
+      voicestudio:
+        condition: service_started
+    ports:
+      - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+
+volumes:
+  voicestudio-data:

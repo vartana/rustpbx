@@ -266,6 +266,7 @@ impl RtpAnchor {
 }
 
 pub(crate) struct Recorder {
+    pub(crate) caller_pcm: Option<CallerPcm>,
     pub path: String,
     pub codec: CodecType,
     written_bytes: u32,
@@ -395,6 +396,7 @@ impl Recorder {
             ptime: Duration::from_millis(option.ptime.unwrap_or(500) as u64),
             stereo_swap: option.stereo_swap.unwrap_or(false),
             mono_caller_only,
+            caller_pcm: None,
             leg_a_started: false,
             leg_b_started: false,
             capture_clock: None,
@@ -624,6 +626,9 @@ impl Recorder {
                             .expect("valid sample rates")
                         });
                     let pcm = resampler.resample(&pcm);
+                    if matches!(leg, Leg::A) && let Some(handler) = &self.caller_pcm {
+                        (handler.observe)(&pcm, self.sample_rate);
+                    }
                     if enter_dtx {
                         resampler.reset();
                     }
@@ -1758,4 +1763,12 @@ mod tests {
             capture_clock: None,
         }
     }
+}
+
+/// One-shot attachment for a particular app recording. Runs on the recorder task,
+/// after decoding and resampling, before file buffering. Never receives leg B.
+#[derive(Clone)]
+pub struct CallerPcm {
+    pub path: String,
+    pub observe: std::sync::Arc<dyn Fn(&[i16], u32) + Send + Sync>,
 }

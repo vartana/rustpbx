@@ -341,10 +341,9 @@ impl ConsoleState {
                 serde_json::Value::String(brand.site_name.clone())
             });
             map.entry("page_title")
-                .or_insert_with(|| serde_json::Value::String("RustPBX admin".to_string()));
-            map.entry("site_description").or_insert_with(|| {
-                serde_json::Value::String("RustPBX - A Rust-based PBX system".to_string())
-            });
+                .or_insert_with(|| format!("{} admin", brand.site_name).into());
+            map.entry("site_description")
+                .or_insert_with(|| format!("{} - A Rust-based PBX system", brand.site_name).into());
             map.entry("site_url")
                 .or_insert_with(|| serde_json::Value::String("https://rustpbx.com".to_string()));
             map.entry("site_footer").or_insert_with(|| {

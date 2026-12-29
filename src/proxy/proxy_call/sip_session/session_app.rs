@@ -51,6 +51,7 @@ impl SipSession {
         route_context: Option<crate::call::app::AppRouteContext>,
     ) -> Result<()> {
         use crate::call::runtime::AppRuntimeError;
+        self.refresh_application_media();
         let result = if let Some(context) = route_context.clone() {
             self.app_runtime
                 .start_app_with_route_context(kind, params.clone(), auto_answer, context)
@@ -91,6 +92,17 @@ impl SipSession {
                     .map_err(|e| anyhow!("Failed to restart {}: {:?}", label, e))
             }
             Err(e) => Err(anyhow!("Failed to start {}: {:?}", label, e)),
+        }
+    }
+
+    pub(super) fn refresh_application_media(&self) {
+        let media_leg = self.app_media_leg.read().clone().unwrap_or_else(|| LegId::from("caller"));
+        let media = self.media_leg(&media_leg);
+        let mut extensions = self.extensions.write();
+        if let Some(leg) = media {
+            extensions.insert(crate::call::app::ApplicationMedia::new(leg, self.cancel_token.clone()));
+        } else {
+            extensions.remove::<crate::call::app::ApplicationMedia>();
         }
     }
 

@@ -173,6 +173,7 @@ pub trait MediaRecorder: Send {
 /// Synchronous file-recorder configuration. File creation and WAV header
 /// initialization happen later in [`MediaRecorder::initialize`] on the task.
 pub struct FileRecorder {
+    caller_pcm: Option<crate::recorder::CallerPcm>,
     option: RecorderOption,
     caller_profile: NegotiatedLegProfile,
     channels: u16,
@@ -181,6 +182,13 @@ pub struct FileRecorder {
 }
 
 impl FileRecorder {
+    pub fn with_caller_pcm(mut self, observer: crate::recorder::CallerPcm) -> Self {
+        // A passthrough G.711 recording would bypass the decoder entirely.
+        self.option.samplerate.get_or_insert(8000);
+        self.caller_pcm = Some(observer);
+        self
+    }
+
     pub fn new(
         option: RecorderOption,
         caller_profile: NegotiatedLegProfile,
@@ -192,6 +200,7 @@ impl FileRecorder {
             caller_profile,
             channels,
             mono_caller_only,
+            caller_pcm: None,
             recorder: None,
         }
     }
@@ -223,6 +232,7 @@ impl MediaRecorder for FileRecorder {
             self.mono_caller_only,
         )
         .await?;
+        recorder.caller_pcm = self.caller_pcm.take();
         recorder.set_profile(self.caller_profile.clone());
         self.recorder = Some(recorder);
         Ok(())
