@@ -10,6 +10,7 @@ use rustpbx::console::{
     ConsoleState,
     middleware::{AuthRequired, csrf_guard},
 };
+use rustpbx::proxy::server::SipServerInner;
 use serde::Deserialize;
 use serde_json::json;
 use std::{io::ErrorKind, sync::Arc};
@@ -86,20 +87,10 @@ async fn list(
     let server = runtime.server.upgrade();
     let mut boxes = Vec::with_capacity(Mailbox::ALL.len());
     for mailbox in Mailbox::ALL {
-        let display_name = match &server {
-            Some(server) if mailbox != Mailbox::Group => server
-                .user_backend
-                .get_user(mailbox.key(), Some("localhost"), None)
-                .await
-                .ok()
-                .flatten()
-                .and_then(|user| user.display_name),
-            _ => None,
-        };
         boxes.push(json!({
             "key": mailbox.key(),
             "title": mailbox.title(),
-            "display_name": display_name,
+            "display_name": mailbox_display_name(server.as_deref(), mailbox).await,
             "settings": runtime.store.settings(mailbox).await,
             "custom_greeting": runtime.store.has_greeting(mailbox).await,
             "messages": runtime.store.messages(mailbox).await.map_err(internal)?,
@@ -114,6 +105,22 @@ async fn list(
         })),
     )
         .into_response())
+}
+
+pub(super) async fn mailbox_display_name(
+    server: Option<&SipServerInner>,
+    mailbox: Mailbox,
+) -> Option<String> {
+    if mailbox == Mailbox::Group {
+        return None;
+    }
+    server?
+        .user_backend
+        .get_user(mailbox.key(), Some("localhost"), None)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|user| user.display_name)
 }
 
 async fn update(
@@ -230,7 +237,7 @@ async fn reset_greeting(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn wav_response(path: std::path::PathBuf) -> Result<Response, StatusCode> {
+pub(super) async fn wav_response(path: std::path::PathBuf) -> Result<Response, StatusCode> {
     let metadata = tokio::fs::symlink_metadata(&path)
         .await
         .map_err(file_error)?;

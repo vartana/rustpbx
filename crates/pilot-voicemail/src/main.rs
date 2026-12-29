@@ -1,6 +1,7 @@
 mod greeting;
 mod inbox;
 mod message;
+mod phone_inbox;
 mod receptionist;
 mod silence;
 mod store;
@@ -63,6 +64,7 @@ struct Runtime {
     options: Options,
     server: Weak<SipServerInner>,
     greeting: String,
+    phone_grants: phone_inbox::Grants,
 }
 
 #[derive(Clone, Default)]
@@ -149,6 +151,7 @@ impl Addon for VoicemailAddon {
             store,
             server: Arc::downgrade(&state.sip_server.inner),
             greeting,
+            phone_grants: phone_inbox::Grants::from_env(),
         });
         *self
             .runtime
@@ -179,6 +182,11 @@ impl Addon for VoicemailAddon {
 
     fn console_api_routes(&self, _: &ConsoleState) -> Option<Router<Arc<ConsoleState>>> {
         Some(inbox::api(self.clone()))
+    }
+
+    fn console_public_api_routes(&self, _: &ConsoleState) -> Option<Router<Arc<ConsoleState>>> {
+        // The native inbox authenticates separately from console sessions.
+        Some(phone_inbox::api(self.clone()))
     }
 
     fn dialplan_inspector_entry(&self, _: &Config) -> Option<OrderedDialplanInspector> {

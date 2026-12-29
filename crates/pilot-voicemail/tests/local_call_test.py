@@ -51,9 +51,14 @@ def tone_energy(samples, rate, frequency):
     return real ** 2 + imag ** 2
 
 
-def run_process(args, cwd, log):
+def run_process(args, cwd, log, env_overrides=None):
     with log.open("ab") as output:
         env = {**os.environ, "RUST_LOG": "warn,rustpbx::call::app::queue=debug,rustpbx::proxy::proxy_call::sip_session::session=info,pilot_voicemail=info"}
+        for key, value in (env_overrides or {}).items():
+            if value is None:
+                env.pop(key, None)
+            else:
+                env[key] = value
         return subprocess.Popen(args, cwd=cwd, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, env=env)
 
 
@@ -258,7 +263,7 @@ allow_registration = false
 ''')
         self.path.chmod(0o600)
 
-    def start(self, create_admin=False):
+    def start(self, create_admin=False, phone_grants=None):
         self.cj = http.cookiejar.CookieJar()
         self.web = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.cj))
         args = [str(BINARY), "--conf", str(self.path)]
@@ -266,7 +271,12 @@ allow_registration = false
             provision = run_process(args + ["--super-username", "local-admin", "--super-password", self.password],
                                     REPO, self.log)
             assert provision.wait(timeout=15) == 0, "Creating the local console user failed"
-        self.process = run_process(args, REPO, self.log)
+        self.process = run_process(
+            args, REPO, self.log,
+            {"RAYAHQ_PHONE_VOICEMAIL_GRANTS": (
+                json.dumps(phone_grants) if phone_grants is not None else None
+            )},
+        )
 
         def available():
             if self.process.poll() is not None:
@@ -286,7 +296,8 @@ allow_registration = false
             "logged in admin must see the inbox and the RustPBX sidebar"
         )
 
-    def http(self, path, method="GET", data=None, expected=200, csrf=True, anonymous=False, timeout=5):
+    def http(self, path, method="GET", data=None, expected=200, csrf=True, anonymous=False, timeout=5,
+             extra_headers=None):
         if isinstance(data, dict):
             data = json.dumps(data).encode()
             headers = {"Content-Type": "application/json"}
@@ -295,6 +306,7 @@ allow_registration = false
         token = next((cookie.value for cookie in self.cj if cookie.name == "csrf_token"), None)
         if csrf and token:
             headers["X-CSRF-Token"] = token
+        headers.update(extra_headers or {})
         req = urllib.request.Request(self.base + path, data=data, headers=headers, method=method)
         if anonymous:
             opener = urllib.request.build_opener()
